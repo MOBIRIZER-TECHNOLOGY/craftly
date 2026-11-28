@@ -320,11 +320,31 @@ export interface VersionRecord {
   id: string;
   designId: string;
   createdAt: number;
+  /** where the app's own versions came from: a key ("Saved by you", "Before restoring" ...), the same in every language */
   label?: string;
+  /** the name a person gave it; a named version is kept until it is deleted */
+  name?: string;
+  /**
+   * A named version of a design in an account or a team is shared there (src/cloud/versions.ts): its id on the server, chosen
+   * here, and whether the server has it yet (sync sends it when it does not).
+   */
+  share?: { id: string; sent: boolean };
   design: Design;
 }
 
+/** versions without a name that are kept to a design: older ones go */
 const MAX_VERSIONS = 25;
+/** named versions to a design (the server keeps as many) */
+export const MAX_NAMED = 50;
+/** Thrown by `nameVersion` for a design that has 50 named versions. */
+export class TooManyNamed extends Error {
+  constructor() {
+    super(`a design keeps ${MAX_NAMED} named versions at most`);
+    this.name = "TooManyNamed";
+  }
+}
+
+export { MAX_VERSION_NAME, versionName } from "./versionName";
 
 export async function saveVersion(design: Design, label?: string, revision?: string): Promise<void> {
   const stores: StoreName[] = revision === undefined ? ["versions"] : ["versions", "summaries"];
@@ -335,12 +355,64 @@ export async function saveVersion(design: Design, label?: string, revision?: str
     }
     const versions = tx.objectStore("versions");
     const records = await wrap<VersionRecord[]>(versions.getAll());
-    const recent = records.filter((v) => v.designId === design.id).sort((a, b) => b.createdAt - a.createdAt);
+    const recent = records.filter((v) => v.designId === design.id && !v.name).sort((a, b) => b.createdAt - a.createdAt);
     const now = Date.now();
     const id = `${design.id}:${now}`;
     versions.put({ id, designId: design.id, createdAt: now, label, design });
     for (const stale of recent.filter((record) => record.id !== id).slice(MAX_VERSIONS - 1)) versions.delete(stale.id);
   });
+}
+
+const namedCount = (records: VersionRecord[], designId: string) => records.filter((v) => v.designId === designId && v.name).length;
+
+/**
+ * Keeps the design as a version with a name. `shareId` (for a design of an account or a team) is the id it will have on the
+ * server; sync sends it. Throws `TooManyNamed` past 50.
+ */
+export async function nameVersion(design: Design, name: string, shareId?: string): Promise<VersionRecord> {
+  let made: VersionRecord | null = null;
+  await writeTransaction(["versions"], async (tx) => {
+    const versions = tx.objectStore("versions");
+    if (namedCount(await wrap<VersionRecord[]>(versions.getAll()), design.id) >= MAX_NAMED) throw new TooManyNamed();
+    const now = Date.now();
+    made = { id: `${design.id}:${now}`, designId: design.id, createdAt: now, name, ...(shareId ? { share: { id: shareId, sent: false } } : {}), design };
+    versions.put(made);
+  });
+  return made!;
+}
+
+/**
+ * Changes what is kept of a version: its name (a version that had none gets one, and is shared under `shareId` when it is given),
+ * or whether the server has it. Null when the version is not there.
+ */
+export async function updateVersion(id: string, change: { name?: string; shareId?: string; sent?: boolean; unshare?: boolean }): Promise<VersionRecord | null> {
+  let updated: VersionRecord | null = null;
+  await writeTransaction(["versions"], async (tx) => {
+    const versions = tx.objectStore("versions");
+    const record = await wrap<VersionRecord | undefined>(versions.get(id));
+    if (!record) return;
+    if (change.name !== undefined && !record.name && namedCount(await wrap<VersionRecord[]>(versions.getAll()), record.designId) >= MAX_NAMED) throw new TooManyNamed();
+    const next: VersionRecord = { ...record };
+    if (change.name !== undefined) next.name = change.name;
+    if (change.shareId && !next.share) next.share = { id: change.shareId, sent: false };
+    if (change.sent !== undefined && next.share) next.share = { ...next.share, sent: change.sent };
+    if (change.unshare) delete next.share;
+    versions.put(next);
+    updated = next;
+  });
+  return updated;
+}
+
+/** Deletes a saved version from this device. */
+export async function deleteVersion(id: string): Promise<void> {
+  await writeTransaction(["versions"], async (tx) => {
+    tx.objectStore("versions").delete(id);
+  });
+}
+
+/** The named versions that wait to be sent, of the designs given. */
+export async function unsentNamed(designIds: ReadonlySet<string>): Promise<VersionRecord[]> {
+  return (await dbGetAll<VersionRecord>("versions")).filter((v) => v.name && v.share && !v.share.sent && designIds.has(v.designId));
 }
 
 export async function listVersions(designId: string): Promise<Omit<VersionRecord, "design">[]> {

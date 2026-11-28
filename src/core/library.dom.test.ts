@@ -27,6 +27,13 @@ import {
   restoreRecords,
   saveDesign,
   saveVersion,
+  nameVersion,
+  updateVersion,
+  deleteVersion,
+  unsentNamed,
+  versionName,
+  TooManyNamed,
+  MAX_NAMED,
   setBrandKit,
   setStarred,
   subscribeLibrary,
@@ -448,6 +455,46 @@ describe("version history", () => {
     expect(versions[0].label).toBe("v27");
     expect(versions[24].label).toBe("v3");
     expect(await listVersions(other.id)).toHaveLength(1);
+  });
+
+  it("keeps a named version whatever the app saves after it, and 50 named ones at most", async () => {
+    const design = make();
+    const named = await nameVersion(design, "Keep me", "nv_aaaaaaaaaaaaaaaaaaaa");
+    expect(named).toMatchObject({ name: "Keep me", share: { id: "nv_aaaaaaaaaaaaaaaaaaaa", sent: false } });
+    for (let i = 1; i <= 30; i++) await saveVersion(design, `v${i}`);
+    const versions = await listVersions(design.id);
+    expect(versions.filter((v) => !v.name)).toHaveLength(25);
+    expect(versions.find((v) => v.name)?.id).toBe(named.id);
+    for (let i = 1; i < MAX_NAMED; i++) await nameVersion(design, `n${i}`);
+    await expect(nameVersion(design, "one too many")).rejects.toBeInstanceOf(TooManyNamed);
+    // naming one the app saved counts too; renaming a named one does not
+    const autosave = (await listVersions(design.id)).find((v) => !v.name)!;
+    await expect(updateVersion(autosave.id, { name: "also too many" })).rejects.toBeInstanceOf(TooManyNamed);
+    expect(await updateVersion(named.id, { name: "Renamed" })).toMatchObject({ name: "Renamed" });
+  });
+
+  it("changes a version's name and whether the server has it, deletes one, and lists those that wait", async () => {
+    const a = make();
+    const b = make();
+    const one = await nameVersion(a, "One", "nv_one_aaaaaaaaaaaaaaa");
+    const two = await nameVersion(b, "Two", "nv_two_aaaaaaaaaaaaaaa");
+    await nameVersion(a, "Here only");
+    expect((await unsentNamed(new Set([a.id]))).map((v) => v.name)).toEqual(["One"]);
+    expect(await updateVersion(one.id, { sent: true })).toMatchObject({ share: { sent: true } });
+    expect(await unsentNamed(new Set([a.id, b.id]))).toEqual([expect.objectContaining({ id: two.id })]);
+    expect((await updateVersion(two.id, { unshare: true }))?.share).toBeUndefined();
+    expect(await unsentNamed(new Set([a.id, b.id]))).toEqual([]);
+    // a share is given once
+    expect((await updateVersion(one.id, { shareId: "nv_other_aaaaaaaaaaaaa" }))?.share?.id).toBe("nv_one_aaaaaaaaaaaaaaa");
+    expect(await updateVersion("missing", { name: "x" })).toBeNull();
+    await deleteVersion(one.id);
+    expect((await listVersions(a.id)).map((v) => v.name)).toEqual(["Here only"]);
+  });
+
+  it("cleans a typed name: control characters, spaces at the ends, more than 100 characters", () => {
+    expect(versionName("  Sent\nto\tclient  ")).toBe("Sent to client");
+    expect(versionName("   ")).toBeNull();
+    expect([...versionName("é".repeat(150))!]).toHaveLength(100);
   });
 });
 

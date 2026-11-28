@@ -4,6 +4,21 @@ All notable changes to Craftly are listed here. The format follows [Keep a Chang
 
 ## Unreleased production-readiness fixes
 
+- **Version history people can use: named versions, compare two, restore one (2026-11-29).** **File > Version history** had the
+  versions saved every five minutes on this device, and a preview of one. Now a version can be named ("Name the design as it is
+  now", or **Name this version** on one the app saved), renamed and deleted; a named version is kept until it is deleted (the
+  25 the app keeps go without touching it), and the list can show only the named ones. For a design of an account or a team,
+  named versions are kept by the server too, so the person's other devices and the team see them, with who made each: sent at
+  once, or by sync when the server could not be reached, pictures and clips first (`PUT …/designs/:id/versions/:v`, at most 50
+  to a design, counted in the quota). **Compare** shows two versions, or one and the design as it is, page by page, with the
+  elements added, removed and changed outlined in green, red and amber and the pages added, removed, moved or changed named
+  (`src/core/versionCompare.ts`). Restoring a version of the server is an edit of the design, as restoring one of this device
+  is. A team's viewer reads and compares. The crash screen's earlier versions show a version's name. Also fixed on the way: a
+  change of a design was weighed against the quota without its named versions. Checked by `spacesNamed.test.ts` (7),
+  `versions.dom.test.ts` (12, against a real server), `versionCompare.test.ts` (5), `VersionsDialog.test.tsx` (22) and
+  `VersionsDialog.shared.test.tsx` (8), and more cases in `library.dom.test.ts`, `backup.test.ts` and `validate.test.ts`. Not
+  shared: the versions the app saves by itself, and the server's revisions. [`docs/ACCOUNTS.md`](docs/ACCOUNTS.md), "Named
+  versions".
 - **Two people can type in one text box at once, and both keep their letters (2026-11-28).** Text typed into one box was one
   value, so since 2026-11-14 one person at a time typed in a box. Now a change to the characters goes to the server as a
   splice with the text it was made on (`el.text`, `src/collab/text.ts`); the server moves it onto the text as it is, so that

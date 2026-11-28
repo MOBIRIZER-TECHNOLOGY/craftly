@@ -99,6 +99,18 @@ export interface VersionEntry {
   at: number;
 }
 
+/** A version of a design that a person named: a file of its own beside the revisions, kept until it is deleted or the design is purged. */
+export interface NamedEntry {
+  /** chosen by the browser that made it (so that a retry makes nothing twice) */
+  id: string;
+  name: string;
+  at: number;
+  /** the person who made it, and their name then */
+  by: string;
+  byName: string;
+  bytes: number;
+}
+
 export interface DesignEntry {
   rev: number;
   /** the `seq` of the last change of the details (title, folder, star, trash) */
@@ -116,6 +128,8 @@ export interface DesignEntry {
   updatedAt: number;
   /** the revisions before this one that are kept, oldest first */
   versions: VersionEntry[];
+  /** the named versions, oldest first (absent: none) */
+  named?: NamedEntry[];
 }
 
 export interface FolderEntry {
@@ -204,6 +218,10 @@ export interface AccountStorage {
   /** Every revision of a design. */
   removeDesign(space: string, id: string): Promise<void>;
   removeVersion(space: string, id: string, rev: number): Promise<void>;
+  /** A named version of a design: `{"design": …}`; `removeDesign` takes them too. */
+  loadNamed(space: string, id: string, version: string): Promise<{ design: Record<string, unknown> } | null>;
+  saveNamed(space: string, id: string, version: string, text: string): Promise<void>;
+  removeNamed(space: string, id: string, version: string): Promise<void>;
   loadAsset(space: string, id: string): Promise<SharedAsset | null>;
   saveAsset(space: string, id: string, asset: SharedAsset): Promise<void>;
   removeAsset(space: string, id: string): Promise<void>;
@@ -262,6 +280,7 @@ const looksLikeCode = (v: unknown): v is CodeRecord => {
 };
 
 const looksLikeVersion = (v: unknown) => isObject(v) && isCount(v.rev) && isCount(v.bytes) && isTime(v.at);
+const looksLikeNamed = (v: unknown) => isObject(v) && isText(v.id) && isText(v.name) && isTime(v.at) && isText(v.by) && isText(v.byName) && isCount(v.bytes);
 const looksLikeDesignEntry = (v: unknown) =>
   isObject(v) &&
   isCount(v.rev) &&
@@ -275,7 +294,8 @@ const looksLikeDesignEntry = (v: unknown) =>
   isCount(v.bytes) &&
   isTime(v.updatedAt) &&
   Array.isArray(v.versions) &&
-  v.versions.every(looksLikeVersion);
+  v.versions.every(looksLikeVersion) &&
+  (v.named === undefined || (Array.isArray(v.named) && v.named.every(looksLikeNamed)));
 const looksLikeFolder = (v: unknown) =>
   isObject(v) && isText(v.name) && nullable(v.parentId, isText) && isTime(v.createdAt) && isCount(v.seq) && (v.deletedAt === undefined || isTime(v.deletedAt));
 const looksLikeAssetEntry = (v: unknown) => isObject(v) && isText(v.mime) && isCount(v.bytes) && isCount(v.seq) && isTime(v.createdAt);
@@ -289,6 +309,7 @@ const looksLikeManifest = (v: unknown): v is Manifest =>
   (v.media === undefined || everyValue(v.media, looksLikeMediaEntry));
 
 const looksLikeStoredDesign = (v: unknown): v is StoredDesign => isObject(v) && isCount(v.rev) && isObject(v.design) && nullable(v.thumbnail, isText);
+const looksLikeNamedDesign = (v: unknown): v is { design: Record<string, unknown> } => isObject(v) && isObject(v.design);
 const looksLikeAsset = (v: unknown): v is SharedAsset => isObject(v) && isText(v.mime) && isText(v.base64);
 const looksLikeEmail = (v: unknown): v is { userId: string } => isObject(v) && isText(v.userId);
 
@@ -314,6 +335,7 @@ const teamKey = (id: string) => `teams/${serverId(id, "team")}.json`;
 const codeKey = (hash: string) => `codes/${hexHash(hash)}.json`;
 const spaceKey = (space: string) => `spaces/${serverId(space, "space")}`;
 const designKey = (space: string, id: string) => `${spaceKey(space)}/designs/${hashName(id)}`;
+const namedKey = (space: string, id: string, version: string) => `${designKey(space, id)}/named-${serverId(version, "version")}.json`;
 const assetKey = (space: string, id: string) => `${spaceKey(space)}/assets/${hashName(id)}.json`;
 const mediaFolder = (space: string) => `${spaceKey(space)}/media`;
 const mediaKey = (space: string, id: string) => `${mediaFolder(space)}/${hashName(id)}.bin`;
@@ -444,6 +466,15 @@ class KeyedAccounts implements AccountStorage {
   }
   async removeVersion(space: string, id: string, rev: number) {
     return this.raw.remove(`${designKey(space, id)}/${revision(rev)}.json`);
+  }
+  async loadNamed(space: string, id: string, version: string) {
+    return readRecord(this.raw, namedKey(space, id, version), looksLikeNamedDesign, "design");
+  }
+  async saveNamed(space: string, id: string, version: string, text: string) {
+    return this.raw.put(namedKey(space, id, version), text);
+  }
+  async removeNamed(space: string, id: string, version: string) {
+    return this.raw.remove(namedKey(space, id, version));
   }
   async loadAsset(space: string, id: string) {
     const asset = await readRecord(this.raw, assetKey(space, id), looksLikeAsset, "upload");

@@ -12,6 +12,7 @@ import {
   listDesigns,
   listFolders,
   listVersions,
+  updateVersion,
   restoreRecords,
   saveDesign,
   saveVersion,
@@ -75,6 +76,9 @@ async function seed() {
   await saveVersion(a, "first");
   vi.setSystemTime(20_000);
   await saveVersion({ ...a, title: "Poster, second try" }, "second");
+  // the second is named, and shared in an account: the name goes into a backup, the share does not
+  const [second] = await listVersions(a.id);
+  await updateVersion(second.id, { name: "Second try", shareId: "nv_backup_aaaaaaaaaaaa" });
   await setBrandKit({ colors: ["#111111"], fonts: ["Lora"], logos: ["a_logo"] });
   return { folder, a, b, c };
 }
@@ -184,6 +188,8 @@ describe("createBackup", () => {
     expect(await textOf(await archive.read(archive.find("previews/d_poster.jpg")!))).toBe("thumb-a");
     const version = JSON.parse(await archive.text(archive.find("versions/d_poster/1.json")!));
     expect(version).toMatchObject({ designId: "d_poster", label: "first" });
+    expect(manifest.versions.map((v) => v.name ?? null)).toEqual(["Second try", null]);
+    expect(JSON.stringify(manifest)).not.toContain("nv_backup_");
     expect(version.design.title).toBe("Poster");
   });
 
@@ -473,6 +479,11 @@ describe("restoreBackup", () => {
     expect((await listAssets()).map((x) => x.id).sort()).toEqual(["a_logo", "a_unused"]);
 
     expect((await listVersions("d_poster")).map((v) => v.label)).toEqual(["second", "first"]);
+    // the name comes back, and the version is of this device only: it is shared with no account
+    expect((await listVersions("d_poster")).map((v) => [v.name ?? null, v.share ?? null])).toEqual([
+      ["Second try", null],
+      [null, null],
+    ]);
     const [newest] = await listVersions("d_poster");
     expect((await getVersion(newest.id))?.design.title).toBe("Poster, second try");
     expect(await getStoredBrandKit()).toEqual({ colors: ["#111111"], fonts: ["Lora"], logos: ["a_logo"] });

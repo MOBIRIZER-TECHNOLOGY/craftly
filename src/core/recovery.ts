@@ -86,7 +86,8 @@ const LABELS: Readonly<Record<string, keyof typeof m.core.versions>> = {
 export async function earlierVersions(designId: string, limit = 5): Promise<EarlierVersion[]> {
   return (await listVersions(designId)).slice(0, limit).map((v) => {
     const known = v.label && Object.hasOwn(LABELS, v.label) ? LABELS[v.label] : "savedAutomatically";
-    return { id: v.id, at: v.createdAt, label: m.core.versions[known] };
+    // a version a person named is shown by its name
+    return { id: v.id, at: v.createdAt, label: v.name ?? m.core.versions[known] };
   });
 }
 

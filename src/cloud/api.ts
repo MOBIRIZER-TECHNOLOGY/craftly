@@ -15,6 +15,9 @@ import {
   readNewInvite,
   readRemoteAsset,
   readRemoteDesign,
+  readNamed,
+  readNamedList,
+  readNamedMade,
   readRev,
   readSessions,
   readSignedIn,
@@ -260,4 +263,14 @@ export async function getMedia(conn: Conn, space: string, id: string): Promise<{
     throw new CloudError("offline", 0, "the clip did not come whole");
   }
 }
+/* named versions */
+export const listNamed = async (conn: Conn, space: string, id: string) => readNamedList(await request(conn, "GET", `/api/spaces/${at(space, "designs", id, "versions")}`));
+export const getNamed = async (conn: Conn, space: string, id: string, version: string) =>
+  readNamed(await request(conn, "GET", `/api/spaces/${at(space, "designs", id, "versions", version)}`, undefined, 120_000), id, version);
+export const putNamed = async (conn: Conn, space: string, version: string, name: string, design: Design) =>
+  readNamedMade(await request(conn, "PUT", `/api/spaces/${at(space, "designs", design.id, "versions", version)}`, { name, design }, 120_000));
+export const renameNamed = (conn: Conn, space: string, id: string, version: string, name: string) =>
+  request(conn, "PATCH", `/api/spaces/${at(space, "designs", id, "versions", version)}`, { name });
+export const deleteNamed = (conn: Conn, space: string, id: string, version: string) => request(conn, "DELETE", `/api/spaces/${at(space, "designs", id, "versions", version)}`);
+
 export const openLive = async (conn: Conn, space: string, id: string) => readLive(await request(conn, "POST", `/api/spaces/${at(space, "designs", id, "live")}`, {}));

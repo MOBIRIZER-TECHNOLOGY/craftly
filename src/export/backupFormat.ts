@@ -17,6 +17,7 @@
 import { ACCEPTED_AUDIO_TYPES, ACCEPTED_VIDEO_TYPES, isAcceptedImage } from "@/core/assets";
 import { createMigrator, type MigrationError, type MigrationErrorCode, type MigrationStep } from "@/core/schema/migrator";
 import type { BrandKit, Folder } from "@/core/types";
+import { versionName } from "@/core/versionName";
 import { m } from "@/i18n";
 import { extensionForMime } from "./projectFormat";
 
@@ -157,6 +158,8 @@ export interface ManifestVersion {
   designId: string;
   createdAt: number;
   label?: string;
+  /** the name a person gave it */
+  name?: string;
   file: string;
 }
 
@@ -282,6 +285,7 @@ function readVersion(item: unknown): ManifestVersion | null {
     designId: item.designId,
     createdAt: isNum(item.createdAt) ? item.createdAt : 0,
     ...(typeof item.label === "string" ? { label: item.label } : {}),
+    ...(typeof item.name === "string" && versionName(item.name) ? { name: versionName(item.name)! } : {}),
     file: item.file,
   };
 }

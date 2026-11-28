@@ -14,7 +14,7 @@ import { retrySound } from "@/render/soundTracks";
 import { retryClip } from "@/render/videos";
 import { m } from "@/i18n";
 import { cacheSharedAsset, getAsset as getLocalAsset, prepareAssetFromFile } from "@/core/assets";
-import { getStoredDesign, getSummary, listDesigns, listFolders, notifyLibrary, subscribeLibrary, summarize, type VersionRecord } from "@/core/library";
+import { getStoredDesign, getSummary, listDesigns, listFolders, notifyLibrary, subscribeLibrary, summarize, unsentNamed, updateVersion, type VersionRecord } from "@/core/library";
 import { uid } from "@/core/ids";
 import { dbDelete, dbGet, dbGetAll, metaGet, metaSet, wrap, writeTransaction } from "@/core/persistence";
 import type { Design, DesignSummary, Folder, SyncRecord, SyncedMeta } from "@/core/types";
@@ -59,7 +59,7 @@ export interface SyncOptions {
   fetch?: typeof fetch;
 }
 
-const newReport = (): SyncReport => ({ pulled: 0, pushed: 0, conflicts: 0, trashed: 0, forked: 0, deleted: 0, skipped: 0, live: 0, problems: [], stopped: null });
+export const newReport = (): SyncReport => ({ pulled: 0, pushed: 0, conflicts: 0, trashed: 0, forked: 0, deleted: 0, skipped: 0, live: 0, problems: [], stopped: null });
 
 const connOf = (session: CloudSession, options: SyncOptions): Conn => ({ server: session.server, token: session.token, fetch: options.fetch });
 
@@ -105,7 +105,7 @@ export async function waitingDesigns(session = useCloud.getState().session): Pro
  * Fetches the pictures a design uses that are not here, checked as any picture from outside is (`checkUpload`). Its clips and
  * sounds come by `fetchClips`.
  */
-async function fetchAssets(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
+export async function fetchAssets(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
   for (const id of collectAssetIds(design, { clips: false })) {
     if (await getLocalAsset(id)) continue;
     try {
@@ -124,7 +124,7 @@ async function fetchAssets(conn: Conn, space: string, design: Design, report: Sy
 }
 
 /** Sends the pictures a design uses that the space does not have, before the design (its clips and sounds: `sendClips`). */
-async function sendAssets(conn: Conn, space: string, design: Design): Promise<void> {
+export async function sendAssets(conn: Conn, space: string, design: Design): Promise<void> {
   const ids = collectAssetIds(design, { clips: false });
   if (!ids.length) return;
   const missing = await api.missingAssets(conn, space, ids.slice(0, 1000));
@@ -147,7 +147,7 @@ async function sendAssets(conn: Conn, space: string, design: Design): Promise<vo
  * outside is. One the space has not got (it stayed on the device it was added on: too large for the server, or the space full)
  * is left out, and the design keeps an empty box for it.
  */
-async function fetchClips(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
+export async function fetchClips(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
   for (const id of clipIds(design)) {
     if (await getLocalAsset(id)) continue;
     try {
@@ -170,7 +170,7 @@ async function fetchClips(conn: Conn, space: string, design: Design, report: Syn
  * Sends the clips and sounds a design uses that the space has not got, before the design, as its pictures go. One the server will
  * not keep (too large, the space full) stays on this device and the person is told; the design goes all the same.
  */
-async function sendClips(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
+export async function sendClips(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
   for (const id of clipIds(design)) {
     const asset = await getLocalAsset(id);
     if (!asset || (await api.hasMedia(conn, space, id))) continue;
@@ -180,6 +180,51 @@ async function sendClips(conn: Conn, space: string, design: Design, report: Sync
       if (!(error instanceof CloudError) || error.code === "offline" || error.status >= 500) throw error;
       // another clip under this id is the space's already; a clip the server will not keep stays here
       if (error.code !== "exists") report.problems.push(error.code === "quota" ? m.cloud.sync.full : m.cloud.sync.clipTooBig(asset.name));
+    }
+  }
+}
+
+/* ---------------- named versions ---------------- */
+
+/**
+ * Sends one named version made here to the server (src/cloud/versions.ts), its pictures and clips first, as a design's go: "sent";
+ * "later" when the server has not got the design yet (it goes after it); "dropped" when the server will never keep it (the design
+ * was deleted there, it has 50, or it is not one the server keeps), and it stays a version of this device only.
+ */
+export async function sendNamedVersion(conn: Conn, space: string, record: VersionRecord, report: SyncReport): Promise<"sent" | "later" | "dropped"> {
+  if (!record.name || !record.share) return "dropped";
+  let design: Design;
+  try {
+    design = portableDesign(migrateDesign({ ...record.design, id: record.designId }).design) as Design;
+  } catch {
+    await updateVersion(record.id, { unshare: true });
+    return "dropped";
+  }
+  try {
+    await sendAssets(conn, space, design);
+    await sendClips(conn, space, design, report);
+    await api.putNamed(conn, space, record.share.id, record.name, design);
+  } catch (error) {
+    if (!(error instanceof CloudError)) throw error;
+    if (error.code === "not-found") return "later";
+    if (["deleted", "too-many", "bad-request", "newer", "too-big"].includes(error.code)) {
+      await updateVersion(record.id, { unshare: true });
+      return "dropped";
+    }
+    throw error;
+  }
+  await updateVersion(record.id, { sent: true });
+  return "sent";
+}
+
+/** The named versions of this space's designs that were made here and wait for the server, after the designs went. */
+async function sendNamed(run: SpaceRun, designs: ReadonlySet<string>): Promise<void> {
+  for (const record of await unsentNamed(designs)) {
+    try {
+      await sendNamedVersion(run.conn, run.space, record, run.report);
+    } catch (error) {
+      if (error instanceof CloudError && ["offline", "session", "rate", "busy", "server"].includes(error.code)) throw error;
+      run.report.problems.push(error instanceof CloudError && error.code === "quota" ? m.cloud.sync.full : api.cloudErrorText(error));
     }
   }
 }
@@ -797,6 +842,7 @@ async function syncSpace(conn: Conn, space: string, role: Role, device: string, 
       report.problems.push(error instanceof BadAnswer ? m.cloud.errors["bad-answer"] : api.cloudErrorText(error));
     }
   }
+  if (writes(role)) await sendNamed(run, new Set(local.keys()));
   if (!run.hold && cursor !== since) {
     const now = await metaGet<Record<string, number>>(CURSORS_KEY, {});
     await metaSet(CURSORS_KEY, { ...now, [space]: cursor });

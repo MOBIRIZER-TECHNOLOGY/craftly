@@ -242,7 +242,14 @@ export async function createBackup(options: CreateBackupOptions = {}): Promise<C
       if (!record) continue;
       const file = versionEntryName(designId, index);
       files.push({ name: file, data: json({ ...record, design: portableDesign(record.design) }), modified: now });
-      manifestVersions.push({ id: record.id, designId: record.designId, createdAt: record.createdAt, ...(record.label !== undefined ? { label: record.label } : {}), file });
+      manifestVersions.push({
+        id: record.id,
+        designId: record.designId,
+        createdAt: record.createdAt,
+        ...(record.label !== undefined ? { label: record.label } : {}),
+        ...(record.name !== undefined ? { name: record.name } : {}),
+        file,
+      });
     }
   }
 
@@ -543,6 +550,7 @@ export async function restoreBackup(file: Blob, options: RestoreOptions = {}): P
         designId: entry.designId,
         createdAt: entry.createdAt,
         ...(entry.label !== undefined ? { label: entry.label } : {}),
+        ...(entry.name !== undefined ? { name: entry.name } : {}),
         design: { ...design, id: entry.designId },
       });
     }

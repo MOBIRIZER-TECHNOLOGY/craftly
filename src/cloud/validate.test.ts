@@ -2,7 +2,21 @@
 import { describe, expect, it } from "vitest";
 import { createDesign, createImage, createPage, createShape } from "@/core/factory";
 import { CURRENT_DESIGN_VERSION } from "@/core/schema/design";
-import { BadAnswer, NewerDesign, readChanges, readLive, readMe, readMissing, readRemoteAsset, readRemoteDesign, readSignedIn, readTeamPage } from "./validate";
+import {
+  BadAnswer,
+  NewerDesign,
+  readChanges,
+  readLive,
+  readMe,
+  readMissing,
+  readNamed,
+  readNamedList,
+  readNamedMade,
+  readRemoteAsset,
+  readRemoteDesign,
+  readSignedIn,
+  readTeamPage,
+} from "./validate";
 
 const ID = "user_aaaaaaaaaaaaaaaa";
 const TOKEN = "A".repeat(43);
@@ -91,5 +105,41 @@ describe("uploads, missing ids and rooms", () => {
     expect(readLive({ room, ws: `/ws?room=${room}`, role: "edit" })).toEqual({ room, ws: `/ws?room=${room}`, role: "edit" });
     expect(() => readLive({ room, ws: "wss://evil.example/ws", role: "edit" })).toThrow(BadAnswer);
     expect(() => readLive({ room, ws: `/ws?room=${room}`, role: "owner" })).toThrow(BadAnswer);
+  });
+});
+
+describe("named versions from the server", () => {
+  const version = { id: "nv_aaaaaaaaaaaaaaaaaaaa", name: "For the client", at: 1000, by: ID, byName: "Ann" };
+
+  it("reads the list, newest first as sent, and none from a server that has no named versions", () => {
+    expect(readNamedList({ current: 2, versions: [], named: [version] })).toEqual([version]);
+    expect(readNamedList({ current: 2, versions: [] })).toEqual([]);
+  });
+
+  it("refuses a list with a version that is not one", () => {
+    for (const bad of [
+      { ...version, id: "short" },
+      { ...version, name: "" },
+      { ...version, name: "ab" },
+      { ...version, name: "x".repeat(201) },
+      { ...version, at: -1 },
+      { ...version, by: "../x" },
+      { ...version, byName: 5 },
+      "a version",
+    ]) {
+      expect(() => readNamedList({ named: [bad] }), JSON.stringify(bad)).toThrow(BadAnswer);
+    }
+    expect(() => readNamedList({ named: "all" })).toThrow(BadAnswer);
+  });
+
+  it("reads one with its design, checked as any design from the server is", () => {
+    const read = readNamed({ ...version, design: design() }, "d_1", version.id);
+    expect(read).toMatchObject({ name: "For the client", design: { id: "d_1", title: "Poster" } });
+    expect(() => readNamed({ ...version, design: design() }, "d_1", "nv_bbbbbbbbbbbbbbbbbbbb")).toThrow(BadAnswer);
+    expect(() => readNamed({ ...version, design: design() }, "d_2", version.id)).toThrow(BadAnswer);
+    expect(() => readNamed({ ...version, design: design({ live: { server: "x", room: "y", key: "z", role: "edit" } }) }, "d_1", version.id)).toThrow(BadAnswer);
+    expect(() => readNamed({ ...version, design: design({ version: CURRENT_DESIGN_VERSION + 1 }) }, "d_1", version.id)).toThrow(NewerDesign);
+    expect(readNamedMade({ id: version.id, at: 5 })).toBe(5);
+    expect(() => readNamedMade({ id: version.id })).toThrow(BadAnswer);
   });
 });

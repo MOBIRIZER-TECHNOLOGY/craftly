@@ -41,7 +41,9 @@ People forgive a missing feature. They do not forgive lost work or a tool that s
 - [x] Each person joining a room was sent the design written out again: it is now written once between two edits (2026-11-28). [here] S
 - [x] A flood of sign-ins made real ones answer "busy": hashes now wait their turn, one address may have 2 going, and one place
       is kept for people signing in where they did before (2026-11-28). [here] S
-- [ ] Version history people can see: named versions, compare two, restore one, for local designs as well as synced ones. [here] M
+- [x] Version history people can see: named versions, compare two, restore one, for local designs as well as synced ones
+      (2026-11-29; named versions of a design of an account or a team are kept by the server and seen by the team; automatic
+      versions stay on the device). [here] M
 - [ ] A crash-free rate measured from the opt-in problem reports, with a target (99.9 % of sessions). [decision] then [here] S
 
 **Speed**
@@ -119,5 +121,5 @@ carry ([`ON-DEVICE-AI.md`](ON-DEVICE-AI.md)).
 ## Where to start
 
 The first lines of Phase 1 that are **[here]** can start now, while Phase 0's **[people]** lines are being done. The join copy,
-the sign-in queue, the budgets in CI and merging text typed at once were done on 2026-11-28; version history people can see is
-next. Phase 0 still decides the launch date; nothing in Phase 1 is a reason to wait for it.
+the sign-in queue, the budgets in CI and merging text typed at once were done on 2026-11-28, and version history people can see
+on 2026-11-29; a crash-free rate needs its decision first, so zoom and pan without repainting everything is next. Phase 0 still decides the launch date; nothing in Phase 1 is a reason to wait for it.

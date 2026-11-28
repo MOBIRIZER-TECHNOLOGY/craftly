@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPage } from "@/core/factory";
-import { listVersions, saveVersion } from "@/core/library";
+import { listVersions, nameVersion, saveVersion, TooManyNamed } from "@/core/library";
 import { dbPut } from "@/core/persistence";
 import { useEditor } from "@/core/store";
 import type { Design } from "@/core/types";
@@ -13,7 +13,7 @@ import { VersionsDialog } from "./VersionsDialog";
 // The real library, except that a test can make listing or saving fail or wait.
 vi.mock("@/core/library", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/core/library")>();
-  return { ...actual, listVersions: vi.fn(actual.listVersions), saveVersion: vi.fn(actual.saveVersion) };
+  return { ...actual, listVersions: vi.fn(actual.listVersions), saveVersion: vi.fn(actual.saveVersion), nameVersion: vi.fn(actual.nameVersion) };
 });
 
 const MINUTE = 60_000;
@@ -26,6 +26,7 @@ beforeEach(async () => {
   await clearLibrary();
   vi.mocked(listVersions).mockClear();
   vi.mocked(saveVersion).mockClear();
+  vi.mocked(nameVersion).mockClear();
 });
 
 afterEach(async () => {
@@ -118,64 +119,204 @@ describe("<VersionsDialog>: the list", () => {
   });
 });
 
-describe("<VersionsDialog>: saving a version", () => {
-  it("saves the open design as a version and shows it", async () => {
-    const design = chromeDesign("Save a version");
+describe("<VersionsDialog>: naming a version", () => {
+  const nameNow = async (name: string) => {
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("button", { name: "Name the design as it is now" }));
+    const field = screen.getByLabelText("Version name");
+    await user.type(field, name);
+    return { user, field };
+  };
+
+  it("keeps the open design as a version with the name typed, and shows it", async () => {
+    const design = chromeDesign("Name a version");
     await mount(design);
     await screen.findByText("No saved versions yet.");
-    act(() => useEditor.getState().actions.setTitle("Edited before saving"));
-    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Save version now" }));
-    expect(await screen.findByText("Version saved")).toBeTruthy();
+    act(() => useEditor.getState().actions.setTitle("Edited before naming"));
+    const { user } = await nameNow("  Sent to the client ");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText('Saved as "Sent to the client"')).toBeTruthy();
     const items = await screen.findAllByRole("option");
     expect(items).toHaveLength(1);
-    expect(items[0].querySelector(".cf-versions__meta")?.textContent).toBe("Saved by you - just now");
-    await waitFor(() => expect(fact("Title")).toBe("Edited before saving"));
-    expect(saveVersion).toHaveBeenCalledWith(expect.objectContaining({ id: design.id, title: "Edited before saving" }), "Saved by you");
+    expect(items[0].querySelector(".cf-versions__when")?.textContent).toContain("Sent to the client");
+    expect(items[0].querySelector(".cf-versions__meta")?.textContent).toContain("you - just now");
+    await waitFor(() => expect(fact("Title")).toBe("Edited before naming"));
+    expect(fact("Version name")).toBe("Sent to the client");
+    const [kept] = await listVersions(design.id);
+    expect(kept).toMatchObject({ name: "Sent to the client" });
+    // a design of this device only is not shared anywhere
+    expect(kept.share).toBeUndefined();
   });
 
-  it("keeps the version that was selected when the list is refreshed", async () => {
+  it("saves with Enter, closes the form with Escape without closing the dialog, and saves no empty name", async () => {
+    const onClose = vi.fn();
+    await mount(chromeDesign("Keys"), onClose);
+    await screen.findByText("No saved versions yet.");
+    const { user, field } = await nameNow("   ");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    await user.type(field, "{Escape}");
+    expect(screen.queryByLabelText("Version name")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await nameNow("First{Enter}");
+    expect(await screen.findByText('Saved as "First"')).toBeTruthy();
+  });
+
+  it("selects the new version and keeps it selected", async () => {
     const design = chromeDesign("Keep selection");
     await seed(design, 10 * MINUTE, undefined, { title: "Second" });
-    await seed(design, HOUR, undefined, { title: "Third" });
+    await mount(design);
+    await screen.findByRole("listbox", { name: "Versions" });
+    const { user } = await nameNow("Mine");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(rows().map((r) => r.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+  });
+
+  it("names a version the app saved, and keeps it when the 25 without a name go", async () => {
+    const design = chromeDesign("Name an autosave");
+    await seed(design, 2 * DAY, undefined, { title: "The old one" });
+    for (let i = 0; i < 24; i++) await seed(design, HOUR - i * MINUTE);
     await mount(design);
     await screen.findByRole("listbox", { name: "Versions" });
     const user = userEvent.setup({ delay: null });
-    await user.click(rows()[1]);
-    await waitFor(() => expect(fact("Title")).toBe("Third"));
-    await user.click(screen.getByRole("button", { name: "Save version now" }));
-    await waitFor(() => expect(rows()).toHaveLength(3));
-    expect(rows().map((r) => r.getAttribute("aria-selected"))).toEqual(["false", "false", "true"]);
-    expect(fact("Title")).toBe("Third");
+    await user.click(rows()[24]);
+    await waitFor(() => expect(fact("Title")).toBe("The old one"));
+    await user.click(screen.getByRole("button", { name: "Name this version" }));
+    await user.type(screen.getByLabelText("Version name"), "Keep me{Enter}");
+    expect(await screen.findByText('Saved as "Keep me"')).toBeTruthy();
+    // two more saved by the app: the oldest without a name goes, the named one stays
+    await saveVersion(design);
+    await saveVersion({ ...design, title: "newest" });
+    const all = await listVersions(design.id);
+    expect(all.filter((v) => !v.name)).toHaveLength(25);
+    expect(all.find((v) => v.name === "Keep me")).toBeTruthy();
   });
 
-  it("explains when the version could not be saved", async () => {
-    vi.mocked(saveVersion).mockRejectedValueOnce(new Error("quota"));
-    await mount(chromeDesign("Cannot save"));
+  it("renames and deletes a named version, asking first", async () => {
+    const design = chromeDesign("Rename");
+    await mount(design);
     await screen.findByText("No saved versions yet.");
-    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Save version now" }));
-    expect(await screen.findByText(/Couldn't save a version/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Save version now" }) as HTMLButtonElement).disabled).toBe(false);
+    const { user } = await nameNow("Draft{Enter}");
+    await screen.findByText('Saved as "Draft"');
+    await waitFor(() => expect(fact("Version name")).toBe("Draft"));
+    await user.click(screen.getByRole("button", { name: "Rename" }));
+    const field = screen.getByLabelText("Version name") as HTMLInputElement;
+    expect(field.value).toBe("Draft");
+    await user.clear(field);
+    await user.type(field, "Final{Enter}");
+    expect(await screen.findByText("Version renamed")).toBeTruthy();
+    expect((await listVersions(design.id))[0].name).toBe("Final");
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const ask = await screen.findByRole("dialog", { name: "Delete this version?" });
+    expect(ask.textContent).toContain('"Final" is deleted from this device');
+    await user.click(within(ask).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Version deleted")).toBeTruthy();
+    expect(await listVersions(design.id)).toHaveLength(0);
   });
 
-  it("does not save without an open design", async () => {
+  it("shows only the named ones when asked", async () => {
+    const design = chromeDesign("Filter");
+    await seed(design, HOUR);
+    await seed(design, 2 * HOUR);
+    await mount(design);
+    await screen.findByRole("listbox", { name: "Versions" });
+    expect(screen.queryByRole("radiogroup", { name: "Show" })).toBeNull();
+    await nameNow("Named one{Enter}");
+    await screen.findByText('Saved as "Named one"');
+    const user = userEvent.setup({ delay: null });
+    await user.click(within(screen.getByRole("radiogroup", { name: "Show" })).getByRole("radio", { name: "Named" }));
+    expect(rows()).toHaveLength(1);
+    await user.click(within(screen.getByRole("radiogroup", { name: "Show" })).getByRole("radio", { name: "All" }));
+    expect(rows()).toHaveLength(3);
+  });
+
+  it("explains when the version could not be kept, and when a design has 50 named versions", async () => {
+    vi.mocked(nameVersion).mockRejectedValueOnce(new Error("quota"));
+    await mount(chromeDesign("Cannot name"));
+    await screen.findByText("No saved versions yet.");
+    const { user } = await nameNow("One{Enter}");
+    expect(await screen.findByText(/Couldn't name this version/)).toBeTruthy();
+    // the form stays, with what was typed
+    expect((screen.getByLabelText("Version name") as HTMLInputElement).value).toBe("One");
+    vi.mocked(nameVersion).mockRejectedValueOnce(new TooManyNamed());
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/This design has 50 named versions/)).toBeTruthy();
+  });
+
+  it("names nothing without an open design", async () => {
     await mount(chromeDesign("Closed underneath"));
     await screen.findByText("No saved versions yet.");
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("button", { name: "Name the design as it is now" }));
+    await user.type(screen.getByLabelText("Version name"), "x");
     act(() => useEditor.getState().actions.closeDesign());
-    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Save version now" }));
-    expect(saveVersion).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(nameVersion).not.toHaveBeenCalled();
   });
 
-  it("cannot save or restore while the design is only being viewed", async () => {
+  it("cannot name, rename, delete or restore while the design is only being viewed", async () => {
     const design = chromeDesign("Viewing versions");
     await seed(design, MINUTE);
     await mount(design);
     await screen.findByRole("listbox", { name: "Versions" });
     act(() => useEditor.getState().actions.setMode("view"));
-    expect(
-      screen.getByRole("button", { name: "Save version now" }).getAttribute("aria-disabled") === "true" ||
-        (screen.getByRole("button", { name: "Save version now" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect((screen.getByRole("button", { name: "Name the design as it is now" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Restore this version" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(fact("Title")).toBe("Viewing versions"));
+    expect(screen.queryByRole("button", { name: "Name this version" })).toBeNull();
+    // comparing is reading: it stays
+    expect(screen.getByRole("button", { name: "Compare with now" })).toBeTruthy();
+  });
+});
+
+describe("<VersionsDialog>: comparing", () => {
+  it("compares a version with the open design, page by page, and with another version", async () => {
+    const design = chromeDesign("Compare");
+    const [intro, middle] = design.pages;
+    // an hour ago: the intro had one element less, and there was no last page
+    await seed(design, HOUR, undefined, { pages: [{ ...intro, elements: intro.elements.slice(0, 1) }, middle] });
+    // a day ago: the middle page was blue
+    await seed(design, DAY, undefined, {
+      pages: [
+        { ...intro, elements: intro.elements.slice(0, 1) },
+        { ...middle, background: { type: "solid", color: "#2563eb" } },
+      ],
+    });
+    await mount(design);
+    await screen.findByRole("listbox", { name: "Versions" });
+    const user = userEvent.setup({ delay: null });
+    await waitFor(() => expect(fact("Pages")).toBe("2"));
+    await user.click(screen.getByRole("button", { name: "Compare with now" }));
+    expect(await screen.findByText("1 page changed, 1 page added")).toBeTruthy();
+    const pages = () => [...document.querySelectorAll(".cf-versions__page")].map((p) => p.querySelector(".cf-versions__page-head")!.textContent);
+    expect(pages()).toEqual(["Page 1" + "1 added", "Page 2" + "No changes", "Page 3" + "Added"]);
+    // the shape that was added is outlined on the page after, not on the page before
+    expect(screen.getByLabelText("Page 1 after").querySelectorAll(".cf-versions__mark.is-added")).toHaveLength(1);
+    expect(screen.getByLabelText("Page 1 before").querySelectorAll(".cf-versions__mark")).toHaveLength(0);
+    // the older of the two: the middle page changed too
+    await user.click(rows()[1]);
+    expect(await screen.findByText("2 pages changed, 1 page added")).toBeTruthy();
+    expect(pages()[1]).toBe("Page 2" + "Background or notes changed");
+    // the two versions with each other
+    await user.click(screen.getByRole("combobox", { name: "Newer" }));
+    const picker = screen.getAllByRole("listbox").find((list) => list.getAttribute("aria-label") !== "Versions")!;
+    // Now, the version of an hour ago, the one of a day ago
+    await user.click(within(picker).getAllByRole("option")[1]);
+    expect(await screen.findByText("1 page changed")).toBeTruthy();
+    // back to the preview, with the restore button again
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("button", { name: "Restore this version" })).toBeTruthy();
+  });
+
+  it("says so when the two are the same", async () => {
+    const design = chromeDesign("Same");
+    await seed(design, HOUR);
+    await mount(design);
+    await screen.findByRole("listbox", { name: "Versions" });
+    await waitFor(() => expect(fact("Title")).toBe("Same"));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Compare with now" }));
+    expect(await screen.findByText("These two are the same.")).toBeTruthy();
   });
 });
 
