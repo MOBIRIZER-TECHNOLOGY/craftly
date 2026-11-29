@@ -6,7 +6,7 @@ import { blendOf } from "./blend";
 import { cloneDeep } from "./clone";
 import { rebindClones, retargetLines } from "./connectors";
 import { cloneElement, createGroup } from "./factory";
-import { boundsOfElements, boxBounds, boxCenter, rotatePoint } from "./geometry";
+import { boundsOfElements, boxBounds, boxCenter, fromLocalPoint, rotatePoint } from "./geometry";
 import { uid } from "./ids";
 import type { Design, DesignElement, GroupElement, ID, Page, Rect, TextElement, TextParagraph, TextRun } from "./types";
 
@@ -71,9 +71,35 @@ export function removeElements(page: Page, ids: ID[]): DesignElement[] {
   const removed: DesignElement[] = [];
   for (const id of ids) {
     const hit = locate(page.elements, id);
-    if (hit) removed.push(...hit.list.splice(hit.index, 1));
+    if (!hit) continue;
+    removed.push(...hit.list.splice(hit.index, 1));
+    // a group left with no children is an empty, invisible box: it goes too (and so does a group that held only it)
+    let parent = hit.parent;
+    while (parent && parent.children.length === 0) {
+      const up = locate(page.elements, parent.id);
+      if (!up) break;
+      up.list.splice(up.index, 1);
+      parent = up.parent;
+    }
   }
   return removed;
+}
+
+/**
+ * Puts the content of `from` (a version of the same design) in `target`: its pages, size, unit, type, sounds, guides, margin and
+ * grid. What belongs to the design rather than to a version stays: id, title, folder, star, trash, live link and the comments
+ * (a conversation about the design, which goes on whatever version is shown). An optional field the version has not is removed.
+ */
+export function restoreContent(target: Design, from: Design): void {
+  target.pages = cloneDeep(from.pages) as Page[];
+  target.width = from.width;
+  target.height = from.height;
+  target.unit = from.unit;
+  target.typeId = from.typeId;
+  for (const key of ["audio", "guides", "margin", "gridSize"] as const) {
+    if (from[key] === undefined) delete target[key];
+    else (target as unknown as Record<string, unknown>)[key] = cloneDeep(from[key]);
+  }
 }
 
 /** Properties that may still change on a locked element (locking itself, visibility, naming). */
@@ -181,6 +207,34 @@ export function groupElements(page: Page, ids: ID[]): GroupElement | null {
   return group;
 }
 
+/** Fits a group around its children without moving their appearance in the group's parent space. */
+export function fitGroup(group: GroupElement): void {
+  const bounds = boundsOfElements(group.children);
+  if (!bounds) return;
+  if (Math.abs(bounds.x) < 0.001 && Math.abs(bounds.y) < 0.001 && Math.abs(bounds.w - group.width) < 0.001 && Math.abs(bounds.h - group.height) < 0.001) return;
+  const topLeft = fromLocalPoint(group, { x: bounds.x, y: bounds.y });
+  const centreOffset = rotatePoint({ x: bounds.w / 2, y: bounds.h / 2 }, { x: 0, y: 0 }, group.rotation);
+  for (const child of group.children) {
+    child.x -= bounds.x;
+    child.y -= bounds.y;
+  }
+  group.x = topLeft.x + centreOffset.x - bounds.w / 2;
+  group.y = topLeft.y + centreOffset.y - bounds.h / 2;
+  group.width = bounds.w;
+  group.height = bounds.h;
+}
+
+/** Fits a group (at any depth) to its children, then each group it is inside, outwards: what a change inside it moved them to. */
+export function fitGroupAndAncestors(page: Page, groupId: ID): void {
+  let hit = locate(page.elements, groupId);
+  if (hit?.el.type !== "group") return;
+  fitGroup(hit.el);
+  while (hit?.parent) {
+    fitGroup(hit.parent);
+    hit = locate(page.elements, hit.parent.id);
+  }
+}
+
 /** Dissolves a group; children get absolute (parent-space) coordinates. Returns the child ids. */
 export function ungroup(page: Page, groupId: ID): ID[] {
   const hit = locate(page.elements, groupId);
@@ -196,7 +250,10 @@ export function ungroup(page: Page, groupId: ID): ID[] {
     const p = rotatePoint({ x: cx, y: cy }, gc, g.rotation);
     c.x = p.x - c.width / 2;
     c.y = p.y - c.height / 2;
-    c.rotation = (c.rotation + g.rotation) % 360;
+    // the group is drawn turned, then mirrored (src/render/renderPage.ts): a mirror on one axis turns what is inside it the other
+    // way, as flipElements has it; on both axes it is a half turn, which turns it the same way
+    const mirrored = !!g.flipH !== !!g.flipV;
+    c.rotation = ((mirrored ? -c.rotation : c.rotation) + g.rotation) % 360;
     if (g.flipH) c.flipH = !c.flipH;
     if (g.flipV) c.flipV = !c.flipV;
     c.opacity *= g.opacity;
@@ -367,8 +424,14 @@ export function scaleElement(el: DesignElement, sx: number, sy: number): void {
       break;
     case "line":
       el.stroke.width *= s;
+      if (el.route)
+        for (const point of el.route) {
+          point.x *= sx;
+          point.y *= sy;
+        }
       break;
     case "image":
+    case "video":
       el.radius *= s;
       if (el.stroke) el.stroke.width *= s;
       break;
@@ -390,10 +453,21 @@ export function scaleElement(el: DesignElement, sx: number, sy: number): void {
  * Changes the design canvas size. With `scaleContent` all content is scaled
  * uniformly to fit and centred on every page.
  */
-export function resizeDesign(design: Design, width: number, height: number, scaleContent: boolean): void {
+export function resizeDesign(design: Design, width: number, height: number, scaleContent: boolean, smart = false): void {
   const ow = design.width;
   const oh = design.height;
-  if (scaleContent) {
+  if (smart) {
+    for (const page of design.pages) {
+      for (const el of page.elements) {
+        const cx = el.x + el.width / 2;
+        const cy = el.y + el.height / 2;
+        const fit = Math.min(1, width / el.width, height / el.height);
+        if (fit < 1) scaleElement(el, fit, fit);
+        el.x = Math.max(0, Math.min(width - el.width, (cx / ow) * width - el.width / 2));
+        el.y = Math.max(0, Math.min(height - el.height, (cy / oh) * height - el.height / 2));
+      }
+    }
+  } else if (scaleContent) {
     const s = Math.min(width / ow, height / oh);
     const ox = (width - ow * s) / 2;
     const oy = (height - oh * s) / 2;
@@ -456,12 +530,17 @@ export function applyTextProps(el: TextElement, patch: Partial<TextElement>): vo
   for (const key of Object.keys(patch) as Array<keyof TextElement>) {
     const runKey = PROP_TO_RUN[key];
     if (!runKey) continue;
-    for (const p of el.paragraphs) for (const r of p.runs) delete r[runKey];
+    for (const p of el.paragraphs)
+      for (const r of p.runs) {
+        delete r[runKey];
+        if (key === "fontWeight") delete r.weight;
+      }
   }
 }
 
 const sameStyle = (a: TextRun, b: TextRun) =>
   a.bold === b.bold &&
+  a.weight === b.weight &&
   a.italic === b.italic &&
   a.underline === b.underline &&
   a.strike === b.strike &&

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createChart, createDesign, createGroup, createImage, createLine, createPage, createShape, createTable, createText } from "./factory";
+import { createChart, createDesign, createGroup, createImage, createLine, createPage, createShape, createTable, createText, createVideo } from "./factory";
 import {
   alignElements,
   applyTextProps,
@@ -66,10 +66,24 @@ describe("lookup", () => {
 
 describe("removing and patching", () => {
   it("removes elements from any list and ignores unknown ids", () => {
-    const page = pageOf(rect("a", 0, 0), createGroup([rect("b", 0, 0)], { id: "g" }));
+    const page = pageOf(rect("a", 0, 0), createGroup([rect("b", 0, 0), rect("b2", 0, 0)], { id: "g" }));
     const removed = removeElements(page, ["a", "b", "nope"]);
     expect(removed.map((e) => e.id)).toEqual(["a", "b"]);
     expect(ids(page)).toEqual(["g"]);
+  });
+
+  it("removes a group whose last child went, and an outer group left empty by it", () => {
+    const inner = createGroup([rect("c", 0, 0)], { id: "inner" });
+    const page = pageOf(rect("a", 0, 0), createGroup([rect("b", 0, 0), rect("b2", 0, 0)], { id: "g" }), createGroup([inner], { id: "outer" }));
+    removeElements(page, ["b", "b2", "c"]);
+    expect(ids(page)).toEqual(["a"]);
+  });
+
+  it("keeps a group that still has a child", () => {
+    const page = pageOf(createGroup([rect("b", 0, 0), rect("b2", 0, 0)], { id: "g" }));
+    removeElements(page, ["b"]);
+    expect(ids(page)).toEqual(["g"]);
+    expect((page.elements[0] as GroupElement).children.map((e) => e.id)).toEqual(["b2"]);
   });
 
   it("applies a patch object or a function and skips unknown ids", () => {
@@ -359,6 +373,15 @@ describe("scaling", () => {
     expect(plain.radius).toBe(10);
   });
 
+  it("scales the corner radius and the outline of a clip as a picture's", () => {
+    const outlined = createVideo({ src: "asset:clip", radius: 5, stroke: { color: "#000000", width: 1, style: "solid" } });
+    scaleElement(outlined, 2, 4);
+    expect([outlined.radius, outlined.stroke!.width]).toEqual([15, 3]);
+    const plain = createVideo({ src: "asset:clip", radius: 5 });
+    scaleElement(plain, 2, 2);
+    expect([plain.radius, plain.stroke]).toEqual([10, null]);
+  });
+
   it("scales the cells and the grid of a table and its text and border", () => {
     const table = createTable({ width: 300, height: 90, colWidths: [100, 200], rowHeights: [30, 60], fontSize: 20, borderWidth: 2 }) as TableElement;
     scaleElement(table, 2, 3);
@@ -470,7 +493,17 @@ describe("normalizeParagraphs", () => {
   });
 
   it("tells runs apart by every style property", () => {
-    const differ = [{ bold: true }, { italic: true }, { underline: true }, { strike: true }, { color: "#ff0000" }, { size: 20 }, { font: "Lora" }, { spacing: 10 }];
+    const differ = [
+      { bold: true },
+      { weight: 300 },
+      { italic: true },
+      { underline: true },
+      { strike: true },
+      { color: "#ff0000" },
+      { size: 20 },
+      { font: "Lora" },
+      { spacing: 10 },
+    ];
     for (const style of differ) {
       expect(normalizeParagraphs([{ runs: [{ text: "a" }, { text: "b", ...style }] }])[0].runs, JSON.stringify(style)).toHaveLength(2);
     }

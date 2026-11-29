@@ -33,7 +33,18 @@ let shotN = 0;
     return page;
   };
   let current = null; // the page the next screenshot is of
-  const shot = (name, page = current) => page && page.screenshot({ path: OUT + String(++shotN).padStart(2, "0") + "-" + name + ".png" });
+  // the page settles before its picture is taken: a screenshot in Playwright's Firefox can run a ResizeObserver callback in the middle of a
+  // React render, which React then reports as an update made while rendering (a real Firefox does not; without screenshots it is clean)
+  const settled = (page) =>
+    page
+      .evaluate(
+        () =>
+          new Promise((r) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout: 500 }) : setTimeout(r, 50)))),
+          ),
+      )
+      .catch(() => undefined);
+  const shot = async (name, page = current) => page && (await settled(page), page.screenshot({ path: OUT + String(++shotN).padStart(2, "0") + "-" + name + ".png" }));
   const step = async (name, fn) => {
     try {
       const r = await fn();
@@ -353,16 +364,20 @@ let shotN = 0;
   });
 
   /* ---------------- 6. dates and numbers ---------------- */
-  await step("dates in Hindi: a version saved now shows its date as hi-IN writes it (File > Version history)", async () => {
+  await step("dates in Hindi: a version named now shows its date as hi-IN writes it (File > Version history)", async () => {
     await fileButton(page, hi).click();
     await page.getByRole("menuitem", { name: hi.editorChrome.fileMenu.versions }).click();
     const dlg = page.getByRole("dialog", { name: hi.editorChrome.versions.title });
     await dlg.waitFor({ timeout: 15000 });
     const t0 = Date.now();
-    await dlg.getByRole("button", { name: hi.editorChrome.versions.saveNow }).click();
-    const when = dlg.locator(".cf-versions__when").first();
-    await when.waitFor({ timeout: 15000 });
-    const shown = (await when.innerText()).trim();
+    await dlg.getByRole("button", { name: hi.editorChrome.versions.nameNew }).click();
+    await dlg.getByLabel(hi.editorChrome.versions.nameLabel).fill("पहला ड्राफ़्ट");
+    await page.keyboard.press("Enter");
+    const named = dlg.locator(".cf-versions__item.is-named .cf-versions__meta").first();
+    await named.waitFor({ timeout: 15000 });
+    // a named version reads "<date> · आप - अभी-अभी"
+    const meta = (await named.innerText()).trim();
+    const shown = meta.split(" · ")[0];
     const t1 = Date.now();
     const expected = await page.evaluate(
       ([a, b]) => {
@@ -371,15 +386,14 @@ let shotN = 0;
       },
       [t0, t1],
     );
-    const meta = (await dlg.locator(".cf-versions__meta").first().innerText()).trim();
     await shot("versions-date-hi", page);
     await page.keyboard.press("Escape");
     await wait(page, 300);
     if (!expected.hi.includes(shown))
       throw new Error(`the date reads ${JSON.stringify(shown)}; hi-IN writes ${JSON.stringify(expected.hi[1])} (en-US: ${JSON.stringify(expected.en)})`);
     if (shown === expected.en) throw new Error("the date is written as en-US writes it");
-    const label = await page.evaluate(async () => (await import("/src/i18n/hi/index.ts")).hi.editorChrome.versions.label("Saved by you"));
-    if (!meta.startsWith(label)) throw new Error(`the version's label reads ${JSON.stringify(meta)}, not ${JSON.stringify(label)}`);
+    const you = hi.editorChrome.versions.byYou;
+    if (!meta.includes(`${you} - `)) throw new Error(`the version's maker reads ${JSON.stringify(meta)}, not ${JSON.stringify(you)}`);
     return `"${shown}" (en-US would be "${expected.en}"), "${meta}"`;
   });
 
@@ -418,7 +432,8 @@ let shotN = 0;
           const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
           if (!own) continue;
           checked++;
-          if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 2) {
+          // an inline label has no box to scroll (Chrome says 0, Firefox its text's width): whether it stays in its button is checked below
+          if (cs.display !== "inline" && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 2)) {
             out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${el.scrollWidth}x${el.scrollHeight} in ${el.clientWidth}x${el.clientHeight}`);
           }
           // the text also has to stay inside its button

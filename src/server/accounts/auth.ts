@@ -57,7 +57,7 @@ export async function signup(ctx: Ctx, req: IncomingMessage, res: ServerResponse
     }
   }
   if (await ctx.storage.emailOwner(email)) throw refuse(409, "email-taken", "there is an account with this email already");
-  const pw = await ctx.hasher.hash(password);
+  const pw = await ctx.hasher.hash(password, { address });
   const recoveryCode = secret(16);
 
   /** The account itself: the person, then their email. */
@@ -102,6 +102,7 @@ export async function signup(ctx: Ctx, req: IncomingMessage, res: ServerResponse
   };
   const made = code ? await ctx.serial(`code:${sha256Hex(code)}`, make) : await make();
   const token = await ctx.startSession(made.user.id, "");
+  ctx.known.note(made.user.id, address);
   reply(res, 201, { token, user: ctx.publicUser(made.user), recoveryCode, ...(made.team ? { team: made.team } : {}) });
 }
 
@@ -118,17 +119,22 @@ export async function signin(ctx: Ctx, req: IncomingMessage, res: ServerResponse
     [ctx.limiters.signinAccountAddress, `${email}\n${address}`],
     [ctx.limiters.signinAccount, email],
   ];
-  const wait = ctx.waitOf(names);
-  if (wait) throw tooMany(wait, "too many failed sign-ins; try again later");
   const userId = await ctx.storage.emailOwner(email);
+  // the limit for the account from everywhere holds back new addresses only: one the person used lately has its own two limits,
+  // so that guesses from many addresses cannot keep the person out of their account (`known` in context.ts)
+  const known = userId !== null && ctx.known.has(userId, address);
+  const wait = ctx.waitOf(known ? names.filter(([limit]) => limit !== ctx.limiters.signinAccount) : names);
+  if (wait) throw tooMany(wait, "too many failed sign-ins; try again later");
   const user = userId ? await ctx.storage.loadUser(userId) : null;
   // nobody, or a disabled person, is checked against nothing at the cost of a real check, and fails the same way
-  const right = await ctx.hasher.verify(password, user && !user.disabled ? user.pw : null);
+  // a person who signed in from this address lately may take the place kept for such people, which a flood cannot reach
+  const right = await ctx.hasher.verify(password, user && !user.disabled ? user.pw : null, { address, known });
   if (!right || !user || user.disabled) {
     for (const [limit, name] of names) limit.take(name);
     throw refuse(401, "wrong", "that email and password do not match");
   }
   const token = await ctx.startSession(user.id, device);
+  ctx.known.note(user.id, address);
   reply(res, 200, { token, user: ctx.publicUser(user) });
 }
 
@@ -193,17 +199,20 @@ export async function changePassword(ctx: Ctx, req: IncomingMessage, res: Server
   if (typeof body.old !== "string" || body.old.length > 1024) throw badRequest("the old password is text");
   const next = readPassword(body.new, "the new password");
   const address = ctx.addressOf(req);
+  // counted for this address and for this session, not for the account from everywhere: guesses at sign-in from other addresses
+  // must not stop the person changing their password, and somebody holding a stolen session gets 10 tries an hour wherever they are
   const names: [HourlyLimit, string][] = [
     [ctx.limiters.signinAccountAddress, `${user.email}\n${address}`],
-    [ctx.limiters.signinAccount, user.email],
+    [ctx.limiters.signinAccountAddress, `session:${session.id}`],
   ];
   const wait = ctx.waitOf(names);
   if (wait) throw tooMany(wait, "too many wrong passwords; try again later");
-  if (!(await ctx.hasher.verify(body.old, user.pw))) {
+  // signed in already, so known: a flood of sign-ins does not stop somebody changing their password
+  if (!(await ctx.hasher.verify(body.old, user.pw, { address, known: true }))) {
     for (const [limit, name] of names) limit.take(name);
     throw refuse(401, "wrong", "the old password is not right");
   }
-  const pw = await ctx.hasher.hash(next);
+  const pw = await ctx.hasher.hash(next, { address, known: true });
   await ctx.serial(`user:${user.id}`, async () => {
     const fresh = await ctx.storage.loadUser(user.id);
     if (!fresh) throw refuse(401, "session", "sign in again");
@@ -244,7 +253,7 @@ export async function reset(ctx: Ctx, req: IncomingMessage, res: ServerResponse)
   const user = userId && SERVER_ID.test(userId) ? await ctx.storage.loadUser(userId) : null;
   if (!user || user.disabled) throw wrong();
   if (!byCode && !sameHex(user.recoveryHash, codeHash)) throw wrong();
-  const pw = await ctx.hasher.hash(password);
+  const pw = await ctx.hasher.hash(password, { address, known: ctx.known.has(user.id, address) });
   const recoveryCode = byCode ? null : secret(16);
   const done = await ctx.serial(`user:${user.id}`, async () => {
     const fresh = await ctx.storage.loadUser(user.id);

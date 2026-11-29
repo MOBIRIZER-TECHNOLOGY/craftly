@@ -7,6 +7,7 @@
  * a moment without a crash) is kept as a version, and the screen that says what happened can offer to go back to it.
  */
 import { m } from "@/i18n";
+import { restoreContent } from "./ops";
 import { getStoredDesign, getSummary, getVersion, listVersions, saveDesign, saveVersion } from "./library";
 
 const STORAGE_KEY = "craftly.crashes.v1";
@@ -86,12 +87,13 @@ const LABELS: Readonly<Record<string, keyof typeof m.core.versions>> = {
 export async function earlierVersions(designId: string, limit = 5): Promise<EarlierVersion[]> {
   return (await listVersions(designId)).slice(0, limit).map((v) => {
     const known = v.label && Object.hasOwn(LABELS, v.label) ? LABELS[v.label] : "savedAutomatically";
-    return { id: v.id, at: v.createdAt, label: m.core.versions[known] };
+    // a version a person named is shown by its name
+    return { id: v.id, at: v.createdAt, label: v.name ?? m.core.versions[known] };
   });
 }
 
 /**
- * Puts the pages of a version in the stored design (its title, folder and the rest stay), and keeps what was there as a version
+ * Puts the content of a version in the stored design (pages, size, sounds, guides…: `restoreContent`; its title, folder, comments and the rest stay), and keeps what was there as a version
  * called "Before going back". False when there is no such version for this design.
  */
 export async function goBackToVersion(designId: string, versionId: string): Promise<boolean> {
@@ -100,7 +102,9 @@ export async function goBackToVersion(designId: string, versionId: string): Prom
   const current = await getStoredDesign(designId);
   if (current) await saveVersion(current, "Before going back");
   const base = current ?? version.design;
-  await saveDesign({ ...base, id: designId, pages: version.design.pages, width: version.design.width, height: version.design.height, updatedAt: Date.now() });
+  const next = { ...base, id: designId };
+  restoreContent(next, version.design);
+  await saveDesign({ ...next, updatedAt: Date.now() });
   return true;
 }
 

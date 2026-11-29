@@ -89,6 +89,15 @@ describe("opening the editor", () => {
     expect(editor.getAttribute("spellcheck")).toBe("false");
   });
 
+  it("lets the browser check the spelling once that was asked for", async () => {
+    const { editor } = await openEditor();
+    expect(editor.getAttribute("spellcheck")).toBe("false");
+    act(() => state().actions.toggle("spellCheck"));
+    expect(editor.getAttribute("spellcheck")).toBe("true");
+    act(() => state().actions.toggle("spellCheck"));
+    expect(editor.getAttribute("spellcheck")).toBe("false");
+  });
+
   it("follows the zoom", async () => {
     const { rig, editor } = await openEditor();
     act(() => getActions().setZoom(2));
@@ -473,6 +482,22 @@ describe("keys and pointer", () => {
     expect(rig.container.querySelector("[data-cf-text-editor]")).toBe(editor);
   });
 
+  it("lets Save and Print through to the editor's shortcuts, and keeps the other Ctrl keys with the text", async () => {
+    const { editor } = await openEditor();
+    const seen: string[] = [];
+    const listen = (e: KeyboardEvent) => seen.push(`${e.metaKey ? "Cmd" : "Ctrl"}+${e.key}`);
+    window.addEventListener("keydown", listen);
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(editor, { key: "s", metaKey: true });
+    fireEvent.keyDown(editor, { key: "p", ctrlKey: true });
+    fireEvent.keyDown(editor, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(editor, { key: "a", ctrlKey: true });
+    fireEvent.keyDown(editor, { key: "P", ctrlKey: true, shiftKey: true });
+    window.removeEventListener("keydown", listen);
+    expect(seen).toEqual(["Ctrl+s", "Cmd+s", "Ctrl+p"]);
+    expect(state().editingTextId).toBe("t");
+  });
+
   it("Escape saves the text and leaves editing", async () => {
     const { rig, editor } = await openEditor();
     editor.innerHTML = "<div>Changed</div>";
@@ -576,6 +601,7 @@ describe("formatting the selected characters", () => {
       else if (name === "foreColor") wrap((s) => (s.style.color = value ?? ""));
       else if (name === "fontName") wrap((s) => (s.style.fontFamily = value ?? ""));
       else if (name === "fontSize") wrap((s) => s.setAttribute("size", "7"), "font");
+      else if (name === "hiliteColor") wrap((s) => (s.style.backgroundColor = value ?? ""));
       return true;
     });
     Object.defineProperty(document, "queryCommandState", { configurable: true, writable: true, value: vi.fn((name: string) => queries.get(name) ?? false) });
@@ -624,6 +650,25 @@ describe("formatting the selected characters", () => {
     expect(exec).toHaveBeenCalledWith("foreColor", false, "#ff0000");
     expect(exec).toHaveBeenCalledWith("fontName", false, expect.stringContaining("Playfair Display"));
     expect(paragraphs()[0].runs[0]).toMatchObject({ text: "Hello", color: "#ff0000", font: "Playfair Display" });
+  });
+
+  it("applies a numeric weight to only the selected characters", async () => {
+    fakeBrowser();
+    await withSelection({ fontWeight: 400 });
+    expect(applyInline({ weight: 300 })).toBe(true);
+    expect(paragraphs()[0].runs).toEqual([{ text: "Hello", weight: 300 }, { text: " world" }]);
+    expect(model().fontWeight).toBe(400);
+    expect(useTextSelectionStyle.getState().style.weight).toBe(300);
+  });
+
+  it("sets a weight without touching the size of the characters, and without the command for a size", async () => {
+    const { exec } = fakeBrowser();
+    const { editor } = await withSelection({ fontWeight: 400 });
+    expect(applyInline({ weight: 800 })).toBe(true);
+    expect(exec.mock.calls.map((c) => c[0])).not.toContain("fontSize");
+    // the mark that carried the selection is gone again
+    expect(editor.innerHTML).not.toMatch(/background|xxx-large/);
+    expect(paragraphs()[0].runs[0]).toEqual({ text: "Hello", weight: 800 });
   });
 
   it("sizes the selection in design pixels at the current zoom and keeps it selected", async () => {
@@ -728,6 +773,26 @@ describe("leaving the editor", () => {
     expect(currentPage().elements.find((e) => e.id === "t")).toBeUndefined();
   });
 
+  it("removes a text box left empty when another page is chosen, from the page it was on", async () => {
+    const { editor } = await openEditor();
+    const first = state().activePageId;
+    let second = "";
+    act(() => {
+      second = getActions().addPage();
+      getActions().setActivePage(first);
+      getActions().startTextEdit("t");
+    });
+    browserSets(document.querySelector<HTMLElement>("[data-cf-text-editor]") ?? editor, "");
+    // the page strip: the box was still being edited, and empty, when the other page was chosen
+    act(() => getActions().setActivePage(second));
+    expect(state().activePageId).toBe(second);
+    expect(
+      state()
+        .design!.pages.find((p) => p.id === first)!
+        .elements.find((e) => e.id === "t"),
+    ).toBeUndefined();
+  });
+
   it("removes a text box that only holds blanks", async () => {
     const { editor } = await openEditor();
     browserSets(editor, "<div>  ​ </div>");
@@ -767,5 +832,62 @@ describe("under React's strict mode", () => {
     act(() => getActions().startTextEdit("t"));
     expect(rig.container.querySelector("[data-cf-text-editor]")).toBeTruthy();
     expect(window.getSelection()?.toString()).toBe("Hello world");
+  });
+});
+
+describe("letters that arrive while the box is open (somebody else typing in it, in a shared design)", () => {
+  /** The text before the caret, as the box shows it. */
+  const beforeCaret = (editor: HTMLElement) => {
+    const range = document.createRange();
+    const sel = window.getSelection()!.getRangeAt(0);
+    range.setStart(editor, 0);
+    range.setEnd(sel.startContainer, sel.startOffset);
+    return range.toString();
+  };
+
+  it("are shown in the box, with the caret still behind the same letter", async () => {
+    const { editor } = await openEditor();
+    select(editor, 5, 5);
+    act(() => getActions().setTextParagraphs("t", [{ runs: [{ text: "Oh, Hello world" }] }]));
+    expect(editor.textContent).toBe("Oh, Hello world");
+    expect(beforeCaret(editor)).toBe("Oh, Hello");
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world");
+  });
+
+  it("are merged with what this person typed and the box had not passed on yet", async () => {
+    const { editor } = await openEditor();
+    // the browser has put "!" in the box, and the letters of the other arrive before its input event
+    editor.innerHTML = "<div>Hello world!</div>";
+    select(editor, 12, 12);
+    act(() => getActions().setTextParagraphs("t", [{ runs: [{ text: "Oh, Hello world" }] }]));
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world!");
+    expect(editor.textContent).toBe("Oh, Hello world!");
+    expect(beforeCaret(editor)).toBe("Oh, Hello world!");
+  });
+
+  it("wait while a word is being composed, and join it when it is done", async () => {
+    const { editor } = await openEditor();
+    fireEvent.compositionStart(editor);
+    act(() => getActions().setTextParagraphs("t", [{ runs: [{ text: "Oh, Hello world" }] }]));
+    // the box is not built again under the input method
+    expect(editor.textContent).toBe("Hello world");
+    editor.innerHTML = "<div>Hello world, 你好</div>";
+    fireEvent.input(editor);
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world");
+    fireEvent.compositionEnd(editor);
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world, 你好");
+    expect(editor.textContent).toBe("Oh, Hello world, 你好");
+  });
+
+  it("leave the box alone when it is this person's own typing that changed the text", async () => {
+    const { editor } = await openEditor();
+    const div = editor.firstElementChild;
+    browserSets(editor, "<div>Hello world?</div>");
+    const same = editor.firstElementChild;
+    expect(paragraphs()[0].runs[0].text).toBe("Hello world?");
+    // (not built again: the node the browser left is still there)
+    expect(same).not.toBe(div);
+    act(() => undefined);
+    expect(editor.firstElementChild).toBe(same);
   });
 });

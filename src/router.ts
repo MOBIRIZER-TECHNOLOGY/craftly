@@ -23,30 +23,39 @@ export function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   useEffect(() => {
     let current = window.location.hash;
-    let canLeave = false;
     let pending = 0;
+    /** the question whether to leave the editor is open: another Back or link meanwhile is put back, and the question stays the one */
+    let asking = false;
     const on = async () => {
       const next = window.location.hash;
+      if (asking) {
+        if (next !== current) window.history.replaceState(null, "", current);
+        return;
+      }
       const request = ++pending;
       if (next === current) return;
-      if (!canLeave && current.startsWith("#/design/") && (await settleSaves(6000, true)) !== "saved") {
+      if (current.startsWith("#/design/") && (await settleSaves(6000, true)) !== "saved") {
         if (request !== pending) return;
+        // the address bar shows the design again while the person is asked; the entry the browser went to (a new one for a link,
+        // the one before for Back) keeps its place in the history
         window.history.replaceState(null, "", current);
         const { confirm } = await import("@/ui");
+        asking = true;
         const discard = await confirm({
           title: m.app.leaveEditor.title,
           message: m.app.leaveEditor.message,
           confirmLabel: m.app.leaveEditor.leave,
           cancelLabel: m.app.leaveEditor.stay,
           danger: true,
+        }).finally(() => {
+          asking = false;
         });
         if (request !== pending || !discard) return;
-        canLeave = true;
-        window.location.hash = next;
-        return;
+        // that entry gets its own address back, in place: setting the hash would push a new entry after it, so that Back from
+        // there would open the design again, and Forward from before it would be lost
+        window.history.replaceState(null, "", next);
       }
       if (request !== pending) return;
-      canLeave = false;
       current = next;
       setRoute(parseRoute(next));
     };

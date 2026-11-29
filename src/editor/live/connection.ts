@@ -5,7 +5,7 @@
  */
 import { rememberServer } from "./knownServers";
 import { Live, type LiveStatus, type SocketLike } from "@/collab/live";
-import { checkOps, COMMENTS, type DeniedReason, type Role } from "@/collab/protocol";
+import { checkOps, COMMENTS, TEXT, type DeniedReason, type Role } from "@/collab/protocol";
 import { announceArrivals, useComments } from "../comments/commentsStore";
 import type { Outbox } from "@/collab/session";
 import { uid } from "@/core/ids";
@@ -20,7 +20,7 @@ import { toast } from "@/ui";
 import { create } from "zustand";
 import { apiUrl, normalizeServer, websocketUrl } from "./links";
 import { sharedMedia } from "./media";
-import { clearPresence, heardPresence, shownName, startPresence, typingIn } from "./presence";
+import { clearPresence, heardPresence, shownName, startPresence, typingIn, usePresence } from "./presence";
 
 export interface LiveEnv {
   createSocket?: (url: string) => SocketLike;
@@ -204,8 +204,9 @@ export function connectLive(link: LiveLink, env: LiveEnv = {}): () => void {
     key: link.key,
     session: env.session,
     createSocket: env.createSocket,
-    // this browser understands comments: a server that shares them says so in its welcome (docs/COLLABORATION.md, "Comments")
-    features: [COMMENTS],
+    // this browser understands comments, and merges text typed into one box at once: a server that does too says so in its welcome
+    // (docs/COLLABORATION.md, "Comments" and "Two people typing in one text box")
+    features: [COMMENTS, TEXT],
     outbox,
     onOutbox(outbox) {
       mark(outbox.queue.length ? outbox.client : null);
@@ -242,11 +243,15 @@ export function connectLive(link: LiveLink, env: LiveEnv = {}): () => void {
       if (typingIn && !useEditor.getState().editingTextId) toast.info(m.editor.live.textDeleted);
       // a comment or reply of somebody else is said to a screen reader, once (src/editor/comments/commentsStore.ts)
       if (live.sharesComments) announceArrivals(before, useEditor.getState().design);
-      if (collectAssetIds(shared).length)
+      if (collectAssetIds(shared, { clips: false }).length)
         void media.download(shared).catch((error: unknown) => showMediaError(error instanceof Error ? error.message : m.editor.live.imagesFailed));
+      // the clips and sounds come after, in the background: a big one takes a while, and the design does not wait for it
+      media.fetchClips(shared);
     },
     onStatus: (status, reason) => {
       if (status === "live") reachedLive = true;
+      // whoever may edit sends the clips and sounds the room has not got yet (a design shared just now, or after a time offline)
+      if (status === "live" && live.session.role === "edit" && live.design) media.sendClips(live.design);
       if (status === "live" && live.session.role === "view" && !looking) {
         looking = true;
         actions().setMode("view");
@@ -265,6 +270,8 @@ export function connectLive(link: LiveLink, env: LiveEnv = {}): () => void {
     },
     onPresence: (heard) => {
       heardPresence(heard);
+      // With a server that merges text, two people type in one box together; one whose browser does not merge is said in words (onTaken).
+      if (live.sharesText) return;
       // One person at a time types in a text box. The server passes on that somebody types in a box only for the first who said
       // so (src/collab/room.ts), so hearing it of the box this person is typing in means that the other was first: both opened it
       // in the same moment, before either had heard of the other. This one gives way. What was typed here until now has been
@@ -273,16 +280,26 @@ export function connectLive(link: LiveLink, env: LiveEnv = {}): () => void {
       actions().endTextEdit();
       toast.info(m.editor.live.typedFirst(shownName(heard.name, heard.peer)));
     },
+    onTaken: (id, peer) => {
+      // the box is held by somebody whose browser types alone (an older version of Craftly): it closes here, and the person is told who
+      if (id !== useEditor.getState().editingTextId) return;
+      actions().endTextEdit();
+      const holder = usePresence.getState().people.find((p) => p.peer === peer);
+      toast.info(m.editor.live.textTakenOlder(holder?.name ?? shownName("", peer)));
+    },
   });
   useLiveStatus.setState({ status: "connecting", reason: null, role: null, stopped: false });
   actions().startLive({
     change(before, after) {
-      const known = new Set(collectAssetIds(before));
-      for (const id of collectAssetIds(after)) if (!known.has(id)) allowedUploads.add(id);
+      const known = new Set(collectAssetIds(before, { clips: false }));
+      for (const id of collectAssetIds(after, { clips: false })) if (!known.has(id)) allowedUploads.add(id);
       live.edit(before, after);
+      // a clip or a sound added here goes to the room beside the edit, not before it
+      media.sendClips(after);
     },
-    // a text box that somebody else is typing in is not opened here (the store asks before it opens one), and the person is told who has it
-    textHolder: (id) => typingIn(id)?.name ?? null,
+    // A text box that somebody else is typing in is not opened here (the store asks before it opens one), and the person is told who
+    // has it; with a server that merges text it opens, and both type in it (the server still says when the other cannot: onTaken).
+    textHolder: (id) => (live.sharesText ? null : (typingIn(id)?.name ?? null)),
     textRefused: (_id, holder) => void toast.info(m.editor.live.textTaken(holder)),
     sharesComments: () => live.sharesComments,
   });
@@ -295,6 +312,7 @@ export function connectLive(link: LiveLink, env: LiveEnv = {}): () => void {
       // what the caller does with it does not keep the connection open
     }
     presenceOff();
+    media.stop();
     live.stop();
     actions().stopLive();
     if (looking) actions().setMode("edit");
@@ -360,7 +378,7 @@ export async function shareDesign(typedServer: string, env: LiveEnv = {}, create
   // a server this person shares on is one they chose: a link to it does not ask again (knownServers.ts)
   rememberServer(server);
   try {
-    if (collectAssetIds(content).length) await sharedMedia(link, env.fetch).upload(content);
+    if (collectAssetIds(content, { clips: false }).length) await sharedMedia(link, env.fetch).upload(content);
   } catch (error) {
     await (env.fetch ?? fetch)(apiUrl(server, `/api/rooms/${encodeURIComponent(link.room)}`), {
       method: "DELETE",

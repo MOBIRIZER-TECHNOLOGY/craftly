@@ -16,6 +16,7 @@ import {
   parseManifest,
   planRestore,
   previewEntryName,
+  restoredCopyKey,
   restoredCopyTitle,
   uploadEntryName,
   versionEntryName,
@@ -248,6 +249,12 @@ describe("designAction", () => {
     expect(designAction(here, { id: "d_1", updatedAt: 200 })).toBe("same");
     expect(designAction(here, { id: "d_1", updatedAt: 150 })).toBe("copy");
     expect(designAction(here, { id: "d_1", updatedAt: 250 })).toBe("copy");
+  });
+
+  it("does not copy again what an earlier restore already copied", () => {
+    const copied = new Set([restoredCopyKey({ id: "d_1", updatedAt: 150 })]);
+    expect(designAction(here, { id: "d_1", updatedAt: 150 }, copied)).toBe("same");
+    expect(designAction(here, { id: "d_1", updatedAt: 250 }, copied)).toBe("copy");
   });
 });
 

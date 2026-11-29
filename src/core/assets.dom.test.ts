@@ -331,6 +331,35 @@ describe("object addresses", () => {
     expect(make).toHaveBeenCalledTimes(1);
   });
 
+  it("makes one address when two ask for the same upload at once, and deleting it gives that one back", async () => {
+    const asset = await addAssetFromFile(fakeFile("a.png", "image/png"));
+    const make = vi.spyOn(URL, "createObjectURL");
+    const [a, b] = await Promise.all([getAssetUrl(asset.id), getAssetUrl(asset.id)]);
+    expect(a).toMatch(/^blob:/);
+    expect(b).toBe(a);
+    expect(make).toHaveBeenCalledTimes(1);
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    await deleteAsset(asset.id);
+    expect(revoke).toHaveBeenCalledWith(a);
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no address behind when the upload is deleted while its address is being made", async () => {
+    const asset = await addAssetFromFile(fakeFile("a.png", "image/png"));
+    const make = vi.spyOn(URL, "createObjectURL");
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const asked = getAssetUrl(asset.id);
+    await deleteAsset(asset.id);
+    await asked;
+    // whatever order the two finished in, every address made was given back, and the upload has none now
+    expect(revoke).toHaveBeenCalledTimes(make.mock.calls.length);
+    expect(await getAssetUrl(asset.id)).toBeNull();
+  });
+
+  it("answers null to two asking at once for an upload that is not there", async () => {
+    expect(await Promise.all([getAssetUrl("nope"), getAssetUrl("nope")])).toEqual([null, null]);
+  });
+
   it("answers null for an upload that is not there", async () => {
     expect(await getAssetUrl("nope")).toBeNull();
   });

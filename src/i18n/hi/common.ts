@@ -28,4 +28,5 @@ export const common: typeof en = {
   off: "बंद",
   language: "भाषा",
   languageSwitching: "भाषा बदली जा रही है…",
+  languageNotSaved: "Craftly आपके बदलाव सहेज नहीं सका, इसलिए भाषा वैसी ही रहेगी। फिर से कोशिश करें, या पहले प्रोजेक्ट फ़ाइल डाउनलोड करें।",
 };

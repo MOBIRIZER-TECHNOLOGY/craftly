@@ -3,7 +3,7 @@
  * plays and which way it travels, what a page looks like once its exits are left out, which frames are worth
  * painting, and how an automatic playback turns seconds into frames. `PresentPlayer` does the drawing.
  */
-import { evaluateAnimation, pageDuration } from "@/core/animation";
+import { evaluateAnimation, pageDuration, playsClip } from "@/core/animation";
 import { buildTimeline, frameAt, getTransitionPreset, transitionSeconds, type Timeline, type TimelineFrame } from "@/core/transition";
 import type { AnimDirection, DesignElement, Page } from "@/core/types";
 
@@ -82,6 +82,8 @@ export function stripExits(page: Page): Page {
  */
 export function isAnimating(page: Pick<Page, "elements" | "duration">, t: number): boolean {
   const duration = pageDuration(page);
+  // a clip plays for as long as the page is shown
+  if (page.elements.some(playsClip)) return true;
   return page.elements.some((el) => !el.hidden && !!el.animation && evaluateAnimation(el.animation, t, duration) !== null);
 }
 
@@ -99,10 +101,30 @@ export interface AutoplayPlan {
  * Follows the design's own timeline from the start of page `from`. With reduced motion the transitions are left
  * out of the timeline, so the pages simply follow one another for their durations.
  */
-export function planAutoplay(pages: readonly Pick<Page, "duration" | "transition">[], from: number, reduceMotion = false): AutoplayPlan {
-  const timeline = buildTimeline(reduceMotion ? pages.map((p) => ({ duration: p.duration })) : pages);
+export function planAutoplay(pages: readonly (Pick<Page, "duration" | "transition"> & { elements?: Page["elements"] })[], from: number, reduceMotion = false): AutoplayPlan {
+  // with reduced motion the transitions go, but a page still lasts as long as its clip: its elements stay
+  const timeline = buildTimeline(reduceMotion ? pages.map((p) => ({ duration: p.duration, elements: p.elements })) : pages);
   const seg = timeline.segments[Math.min(Math.max(0, from), timeline.segments.length - 1)];
   return { timeline, offset: seg ? seg.playStart : 0 };
+}
+
+/**
+ * Seconds `t` of an auto-play plan's timeline as seconds of the design's own timeline (`design`, with every transition), which is
+ * the clock the design's sounds and the presenter's page starts run on. The same for a plan with the transitions; with reduced
+ * motion the plan leaves them out, so each page is moved to where it starts in the design.
+ */
+export function designTimeOf(plan: AutoplayPlan, t: number, design: Timeline): number {
+  if (plan.timeline === design || !Number.isFinite(t)) return t;
+  const segs = plan.timeline.segments;
+  if (!segs.length) return t;
+  let i = segs.length - 1;
+  while (i > 0 && t < segs[i].start) i--;
+  const own = segs[i];
+  const there = design.segments[own.page];
+  if (!there) return t;
+  // a moment inside the plan's transition into the page (or before the start) stands at that place of the design's transition
+  if (t < own.playStart) return there.playStart - Math.min(there.transition, own.playStart - t);
+  return there.playStart + (t - own.playStart);
 }
 
 export interface AutoplayMoment {

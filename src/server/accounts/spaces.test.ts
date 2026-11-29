@@ -39,14 +39,14 @@ describe("designs", () => {
     const p = await person(b);
     const made = await p.put("d1", null, design("d1", "First"), THUMB);
     expect(made.status).toBe(201);
-    expect(made.body).toEqual({ rev: 1 });
+    expect(made.body).toEqual({ rev: 1, folderId: null });
     const read = await p.get("/designs/d1");
     expect(read.status).toBe(200);
     expect(read.body.rev).toBe(1);
     expect(read.body.thumbnail).toBe(THUMB);
     expect(read.body.design).toMatchObject({ id: "d1", title: "First", pages: [{ id: "p" }] });
     const changed = await p.put("d1", 1, design("d1", "Second"));
-    expect(changed.body).toEqual({ rev: 2 });
+    expect(changed.body).toEqual({ rev: 2, folderId: null });
     expect((await p.get("/designs/d1")).body.thumbnail).toBeNull();
     // the details stay what the manifest says: a PUT changes the content, PATCH …/meta the details
     expect((await p.get("/designs/d1")).body.design.title).toBe("First");
@@ -228,7 +228,9 @@ describe("folders", () => {
     ]) {
       expect((await p.send("PUT", "/folders/f4", body)).status).toBe(400);
     }
-    await p.put("d1", null, design("d1", "In f1", { folderId: "f1" }));
+    // the answer says the folder the server keeps a new design in: none for a folder it has not got
+    expect((await p.put("d1", null, design("d1", "In f1", { folderId: "f1" }))).body).toEqual({ rev: 1, folderId: "f1" });
+    expect((await p.put("d3", null, design("d3", "In a folder not here", { folderId: "f9" }))).body).toEqual({ rev: 1, folderId: null });
     expect((await p.get("/designs/d1")).body.design.folderId).toBe("f1");
     expect((await p.send("DELETE", "/folders/f1")).status).toBe(200);
     expect((await p.send("DELETE", "/folders/nowhere")).status).toBe(404);

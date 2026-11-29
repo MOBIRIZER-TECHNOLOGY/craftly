@@ -50,9 +50,15 @@ export async function applyAllTemplatePages(template: Template): Promise<boolean
   }
   const actions = getActions();
   const pages = template.pages.map((p) => fitTemplatePage(template, p, design));
-  actions.applyTemplatePage(pages[0], "replace");
-  const firstId = useEditor.getState().activePageId;
-  for (let i = 1; i < pages.length; i++) actions.applyTemplatePage(pages[i], "add");
-  actions.setActivePage(firstId);
+  // one step of undo for the whole template
+  actions.beginTransaction();
+  try {
+    actions.applyTemplatePage(pages[0], "replace");
+    const firstId = useEditor.getState().activePageId;
+    for (let i = 1; i < pages.length; i++) actions.applyTemplatePage(pages[i], "add");
+    actions.setActivePage(firstId);
+  } finally {
+    actions.endTransaction();
+  }
   return true;
 }

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createDesign, createGroup, createImage, createLine, createPage, createShape, createTable, createText, solid } from "./factory";
+import { createAudioTrack } from "./audioTracks";
+import { createDesign, createGroup, createImage, createLine, createPage, createShape, createTable, createText, createVideo, solid } from "./factory";
 import { getActions, getActivePage, getSelectedElements, pageOf, useEditor } from "./store";
-import type { DesignElement, GroupElement, ImageElement, TextElement } from "./types";
+import type { DesignComment, DesignElement, GroupElement, ImageElement, TextElement, VideoElement } from "./types";
 
 const a = () => useEditor.getState().actions;
 const s = () => useEditor.getState();
@@ -105,6 +106,31 @@ describe("the document", () => {
       expect(s().selection).toEqual([]);
       a().undo();
       expect(s().design!.pages.map((p) => p.id)).toEqual(["p1"]);
+    });
+
+    it("puts back the version's sounds, unit, type, guides, margin and grid, keeps the title and comments, and fits the zoom again", () => {
+      a().addAudioTrack(createAudioTrack({ src: "asset:a1", duration: 3 }));
+      a().setGridSize(40);
+      const note = (id: string) => ({ id, pageId: "p1", anchor: { x: 1, y: 1 } }) as unknown as DesignComment;
+      useEditor.setState({ design: { ...s().design!, comments: [note("today")], margin: 30 } });
+      const title = s().design!.title;
+      const zoomBefore = s().zoom;
+      const other = {
+        ...createDesign({ width: 300, height: 200, unit: "mm", typeId: "poster", pages: [createPage({ id: "p1" })] }),
+        guides: { vertical: [5], horizontal: [7] },
+        gridSize: 10,
+        comments: [note("then")],
+      };
+      a().replaceDesign(other);
+      const d = s().design!;
+      expect(d).toMatchObject({ unit: "mm", typeId: "poster", guides: { vertical: [5], horizontal: [7] }, gridSize: 10, title });
+      expect(d.audio).toBeUndefined();
+      expect(d.margin).toBeUndefined();
+      expect(d.comments?.map((c) => c.id)).toEqual(["today"]);
+      expect(s().zoom).not.toBeCloseTo(zoomBefore);
+      a().undo();
+      expect(s().design!.audio).toHaveLength(1);
+      expect(s().design!.gridSize).toBe(40);
     });
   });
 });
@@ -255,6 +281,20 @@ describe("page timing", () => {
     expect(page().duration).toBe(60);
   });
 
+  it("takes the length away again, from one page or all, so a page with a clip follows its clip", () => {
+    const second = a().addPage();
+    a().setPageDuration(3, "all");
+    const steps = s().past.length;
+    a().resetPageDuration("page", second);
+    expect(s().design!.pages.map((p) => p.duration)).toEqual([3, undefined]);
+    expect(s().past.length).toBe(steps + 1);
+    a().resetPageDuration("all");
+    expect(s().design!.pages.map((p) => "duration" in p)).toEqual([false, false]);
+    // nothing to take away: no step of undo
+    a().resetPageDuration("all");
+    expect(s().past.length).toBe(steps + 2);
+  });
+
   it("sets it on one page by id, or on all pages", () => {
     const second = a().addPage();
     a().setPageDuration(3, "page", "p1");
@@ -316,6 +356,14 @@ describe("animation", () => {
     expect(el("r1").animation!.in).toEqual({ kind: "rise", duration: 1.3, delay: 0, direction: "up" });
     expect(s().past).toHaveLength(steps + 1);
     a().patchAnimation(["r1"], "in", { delay: 2 });
+    expect(s().past).toHaveLength(steps + 2);
+  });
+
+  it("does not merge the same setting of two elements into one undo step", () => {
+    a().setAnimation(["r1", "r2"], "in", { kind: "rise", duration: 1, delay: 0, direction: "up" });
+    const steps = s().past.length;
+    a().patchAnimation(["r1"], "in", { duration: 2 });
+    a().patchAnimation(["r2"], "in", { duration: 2 });
     expect(s().past).toHaveLength(steps + 2);
   });
 
@@ -604,6 +652,24 @@ describe("editing elements", () => {
     expect(el("r1").x).toBe(102);
   });
 
+  it("does not join a nudge of one element with a quick nudge of another into one undo step", () => {
+    a().select(["r1"]);
+    a().nudge(1, 0);
+    a().select(["r2"]);
+    a().nudge(1, 0);
+    expect(s().past).toHaveLength(2);
+    a().undo();
+    expect([el("r1").x, el("r2").x]).toEqual([101, 400]);
+  });
+
+  it("keeps nudges apart by the element even without a change of selection in the store (keys carry the ids)", () => {
+    a().select(["r1"]);
+    a().nudge(1, 0);
+    useEditor.setState({ selection: ["r2"] });
+    a().nudge(1, 0);
+    expect(s().past).toHaveLength(2);
+  });
+
   it("moves an element to a place in the stack and renames it", () => {
     a().moveToIndex("r2", 0);
     expect(page().elements.map((e) => e.id)).toEqual(["r2", "r1"]);
@@ -829,6 +895,25 @@ describe("selection", () => {
     a().enterGroup("g");
     a().clearSelection();
     expect(s().focusGroupId).toBe("g");
+  });
+
+  it("fits a group inside a group, and the outer one, to a change of an element in it, in one step and in a transaction", () => {
+    const inner = createGroup([rect("deep", 0, 0, 50, 20), rect("deep2", 60, 0, 40, 20)], { id: "inner", x: 10, y: 10, width: 100, height: 20 });
+    open([createGroup([inner, rect("bar", 0, 100, 200, 20)], { id: "outer", x: 100, y: 100, width: 200, height: 120 })]);
+    a().enterGroup("inner");
+    a().updateElements(["deep2"], { x: 260 });
+    const outer = page().elements[0] as GroupElement;
+    const fitted = outer.children[0] as GroupElement;
+    expect(fitted.width).toBeCloseTo(300);
+    expect(outer.width).toBeCloseTo(310);
+    a().undo();
+    a().beginTransaction();
+    a().updateElements(["deep"], { x: -30 });
+    a().endTransaction();
+    const outer2 = page().elements[0] as GroupElement;
+    expect((outer2.children[0] as GroupElement).width).toBeCloseTo(130);
+    expect(outer2.x).toBeCloseTo(80);
+    expect(s().past).toHaveLength(1);
   });
 
   it("clears an editing session even with nothing selected", () => {
@@ -1092,6 +1177,24 @@ describe("clipboard", () => {
       a().select(["i2"]);
       a().pasteStyle();
       expect((el("i2") as ImageElement).radius).toBe(9);
+    });
+
+    it("copies the corners, outline, speed and sound of a clip onto another clip, and nothing else of it", () => {
+      const stroke = { color: "#ff00ff", width: 4, style: "dotted" as const };
+      open([
+        createVideo({ id: "v1", src: "asset:one", radius: 12, stroke, speed: 2, muted: true, trimStart: 1, trimEnd: 2, duration: 3 }),
+        createVideo({ id: "v2", src: "asset:two", duration: 8 }),
+        createImage({ id: "i1", src: "a.png" }),
+      ]);
+      a().select(["v1"]);
+      a().copyStyle();
+      expect(s().styleClipboard).toEqual({ __type: "video", radius: 12, stroke, speed: 2, muted: true });
+      a().select(["v2", "i1"]);
+      a().pasteStyle();
+      expect(el("v2")).toMatchObject({ src: "asset:two", radius: 12, stroke, speed: 2, muted: true, trimStart: 0, trimEnd: 8 });
+      // the outline is a copy, not the clip's own
+      expect((el("v2") as VideoElement).stroke).not.toBe((el("v1") as VideoElement).stroke);
+      expect((el("i1") as ImageElement).stroke).toBeNull();
     });
 
     it("copies only from a single element that has a style to copy", () => {

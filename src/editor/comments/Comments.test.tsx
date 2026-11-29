@@ -61,7 +61,7 @@ beforeEach(() => {
   resetEditor();
   useComments.setState(useComments.getInitialState(), true);
   useLiveStatus.setState({ status: "off", reason: null, role: null });
-  usePresence.setState({ name: "", me: null, people: [] });
+  usePresence.setState({ name: "", me: null, fixedName: null, people: [] });
 });
 afterEach(() => useComments.setState(useComments.getInitialState(), true));
 
@@ -171,6 +171,15 @@ describe("placing a pin", () => {
     expect(myAuthor().name).toBe("Ann");
     usePresence.setState({ name: "", me: 14 });
     expect(myAuthor()).toEqual({ name: "Guest 14", colorIndex: 2 });
+  });
+
+  it("signs in a team's room with the name of the account, as the server signs it for everybody else, not with the name typed", () => {
+    usePresence.setState({ name: "Typed here", me: 14, fixedName: "Val Owner" });
+    expect(myAuthor()).toEqual({ name: "Val Owner", colorIndex: 2 });
+    usePresence.setState({ name: "", me: 3, fixedName: "Val Owner" });
+    expect(myAuthor().name).toBe("Val Owner"); // not "Guest 3"
+    usePresence.setState({ name: "Typed here", me: 3, fixedName: null }); // a room by link: the name typed, as before
+    expect(myAuthor().name).toBe("Typed here");
   });
 });
 

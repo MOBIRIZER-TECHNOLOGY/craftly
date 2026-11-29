@@ -10,7 +10,7 @@ import { saveDesign } from "@/core/library";
 import type { Asset, Design } from "@/core/types";
 import { m } from "@/i18n";
 import { ExportError } from "./errors";
-import { blobToDataUrl } from "./encoding";
+import { bytesToBase64 } from "./encoding";
 import { collectProjectFonts, readProjectFonts, storeProjectFonts } from "./projectFonts";
 import {
   buildProjectFile,
@@ -21,7 +21,6 @@ import {
   parseProjectFile,
   prepareImportedDesign,
   remapAssetSources,
-  serializeProjectFile,
   type ProjectAsset,
   ProjectFileError,
   type ImportReport,
@@ -29,25 +28,49 @@ import {
 
 export { PROJECT_FILE_EXTENSION, projectFileName, ProjectFileError, NOT_A_PROJECT_MESSAGE } from "./projectFormat";
 
-/** A portable .craftly file: design JSON with its uploaded images, and the uploaded fonts it uses, embedded as data URLs. */
-export async function exportProjectFile(design: Design): Promise<Blob> {
-  const assets: Record<string, ProjectAsset> = {};
-  for (const id of collectAssetIds(design)) {
-    const asset = await getAsset(id);
-    if (!asset) throw new ExportError("invalid-design", m.exporting.project.imageMissing);
-    assets[id] = {
-      name: asset.name,
-      mime: asset.mime,
-      width: asset.width,
-      height: asset.height,
-      dataUrl: await blobToDataUrl(asset.blob),
-    };
+/** Bytes read and encoded at a time: a multiple of 3, so the pieces of base64 join without padding in between. */
+export const BASE64_CHUNK_BYTES = 3 * 1024 * 1024;
+
+/** A blob as the pieces of a base64 `data:` URL, as FileReader writes it, without one string holding it all. */
+export async function dataUrlParts(blob: Blob, chunk = BASE64_CHUNK_BYTES): Promise<string[]> {
+  const parts = [`data:${blob.type || "application/octet-stream"};base64,`];
+  for (let start = 0; start < blob.size; start += chunk) {
+    parts.push(bytesToBase64(new Uint8Array(await blob.slice(start, start + chunk).arrayBuffer())));
   }
-  const file = buildProjectFile(design, assets);
-  const fonts = await collectProjectFonts(design);
-  // the list of fonts is only there when the design uses an uploaded font: every other file is as it always was
-  const text = fonts.length ? JSON.stringify({ ...file, fonts }) : serializeProjectFile(file);
-  return new Blob([text], { type: "application/json" });
+  return parts;
+}
+
+/**
+ * A portable .craftly file: design JSON with its uploaded images, and the uploaded fonts it uses, embedded as data URLs.
+ * The file is the JSON it always was, built in pieces: a long clip as one string would be longer than a browser can hold.
+ */
+export async function exportProjectFile(design: Design): Promise<Blob> {
+  try {
+    const { assets: _none, ...envelope } = buildProjectFile(design, {});
+    const head = JSON.stringify(envelope);
+    const parts: BlobPart[] = [`${head.slice(0, -1)},"assets":{`];
+    let first = true;
+    for (const id of collectAssetIds(design)) {
+      const asset = await getAsset(id);
+      if (!asset) throw new ExportError("invalid-design", m.exporting.project.imageMissing);
+      const fields: Omit<ProjectAsset, "dataUrl"> = { name: asset.name, mime: asset.mime, width: asset.width, height: asset.height };
+      const json = JSON.stringify(fields);
+      // each piece of base64 becomes a part of its own, so none of them is held twice
+      parts.push(`${first ? "" : ","}${JSON.stringify(id)}:${json.slice(0, -1)},"dataUrl":"`, ...(await dataUrlParts(asset.blob)).map((part) => new Blob([part])), '"}');
+      first = false;
+    }
+    const fonts = await collectProjectFonts(design);
+    // the list of fonts is only there when the design uses an uploaded font: every other file is as it always was
+    parts.push(fonts.length ? `},"fonts":${JSON.stringify(fonts)}}` : "}}");
+    return new Blob(parts, { type: "application/json" });
+  } catch (error) {
+    if (error instanceof ExportError) throw error;
+    // the browser could not hold the file: say so, not "something went wrong"
+    if (error instanceof RangeError || (error instanceof DOMException && error.name === "NotReadableError")) {
+      throw new ExportError("too-large", m.exporting.project.tooLarge, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /**

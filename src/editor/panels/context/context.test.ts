@@ -118,6 +118,13 @@ describe("resizing from the panel", () => {
     expect(img.crop.x).toBeLessThanOrEqual(1e-9);
   });
 
+  it("an unlocked photo keeps its straightening when its frame is resized", () => {
+    const img = createImage({ src: "builtin:x", naturalWidth: 1000, naturalHeight: 1000, width: 400, height: 400 }) as ImageElement;
+    img.crop = { x: -0.2, y: -0.2, w: 1.4, h: 1.4, rotation: -8 };
+    resizeSingle(img, 200, 400, false);
+    expect(img.crop.rotation).toBe(-8);
+  });
+
   it("groups scale their children and tables their columns / rows", () => {
     const child = createShape("rect", { x: 10, y: 10, width: 40, height: 40 });
     const g = createGroup([child], { x: 0, y: 0, width: 100, height: 100 });
@@ -451,6 +458,12 @@ describe("chart edits", () => {
     expect(parseNumber(".5")).toBe(0.5);
     expect(parseNumber("1.")).toBe(1);
     for (const bad of ["", "abc", "1e3", "--1", "1 2", "-"]) expect(parseNumber(bad)).toBeNull();
+  });
+
+  it("refuses a number made only of digits that is too large to hold", () => {
+    expect(parseNumber("9".repeat(400))).toBeNull();
+    expect(parseNumber(`-${"9".repeat(400)}`)).toBeNull();
+    expect(parseNumber("9".repeat(300))).toBe(1e300);
   });
 });
 

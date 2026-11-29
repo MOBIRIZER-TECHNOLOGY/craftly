@@ -11,6 +11,7 @@
  * same operations to everyone else. A batch that is applied twice (a client that sends again after a lost connection) does no
  * harm: the server answers `ack` for a number it has already seen, and nearly every operation is the same when repeated.
  */
+import { readAudioTracks } from "@/core/audioTracks";
 import { isRemoteImage } from "@/core/imageSources";
 import { isBlendMode } from "@/core/blend";
 import { isPlainColor } from "@/core/color";
@@ -40,7 +41,14 @@ export const MAX_KEY_LENGTH = 200;
  * that it supports. Neither side sends the other anything of a feature the other did not name (docs/COLLABORATION.md, "Comments").
  */
 export const COMMENTS = "comments";
-export const FEATURES = [COMMENTS] as const;
+/**
+ * `text`: text typed into one box by two people at once is merged (ops.ts, `el.text`; docs/COLLABORATION.md, "Two people typing
+ * in one text box"). A browser that names it sends `el.text`, to a server that named it back, and is told by the server when a box
+ * it opened is held by somebody whose browser does not merge (`taken`). The server passes `el.text` on to nobody: it sends the text
+ * it made, as an `el.set`.
+ */
+export const TEXT = "text";
+export const FEATURES = [COMMENTS, TEXT] as const;
 export type Feature = (typeof FEATURES)[number];
 
 /** A session of an account on the server (docs/ACCOUNTS.md): 32 random bytes in base64url. */
@@ -85,10 +93,36 @@ export type ServerMsg =
   | { t: "ops"; rev: number; ops: Op[] }
   | { t: "denied"; reason: DeniedReason }
   | { t: "pong" }
+  | TakenMsg
   | PresenceHeard;
+
+/**
+ * To a browser that merges text: the text box `id` that it said it types in is held by the person `peer`, whose browser does not
+ * merge, so this one is to close it (room.ts, `present`). A browser from before this does not know the kind, and ignores it.
+ */
+export type TakenMsg = { t: "taken"; id: string; peer: number };
+
+/**
+ * Why the server closes a connection (with the code 4000) when the same client has joined on another one, and the last batch of
+ * that client that it applied: `replaced 12`. The browser gives up the batches at or below that number before it goes on under a
+ * name of its own, which would otherwise send them again as new (src/collab/live.ts). A server from before this says `replaced`
+ * alone, and a browser from before this reads only the code; neither needs the other to understand the number.
+ */
+export const replacedReason = (lastSeq: number): string => `replaced ${lastSeq}`;
+/** The last batch applied that a close reason of `replacedReason` names; null for none (a server from before this, or anything else). */
+export function appliedWhenReplaced(reason: unknown): number | null {
+  const match = typeof reason === "string" ? /^replaced (\d{1,15})$/.exec(reason) : null;
+  return match ? Number(match[1]) : null;
+}
 
 /** The most operations in one batch; one editor action makes a handful, pasting a page of a template a few hundred. */
 export const MAX_OPS_PER_BATCH = 10_000;
+/**
+ * The most work one batch may take on the server, in elements and pages walked or copied (`applyOps`): about 50 ms of one
+ * core. Dragging or deleting a selection of any size takes one walk of the page and is far below it; 2,000 elements moved
+ * one at a time across a page of 100,000 would take seconds, and such a batch is refused whole.
+ */
+export const MAX_BATCH_WORK = 20_000_000;
 const MAX_ID_LENGTH = 200;
 const MAX_PROPS = 200;
 const MAX_NESTING = 32;
@@ -202,9 +236,33 @@ const isFeatureList = (v: unknown): v is string[] =>
  * What a browser said in its join that it understands (the server reads this; it is not checked otherwise, because a join from
  * before features has none): comments only when `features` is a short list of short names with "comments" in it.
  */
-export function joinFeatures(value: unknown): { comments: boolean } {
+export function joinFeatures(value: unknown): { comments: boolean; text: boolean } {
   const features = isObject(value) ? value.features : undefined;
-  return { comments: isFeatureList(features) && features.includes(COMMENTS) };
+  const list = isFeatureList(features) ? features : [];
+  return { comments: list.includes(COMMENTS), text: list.includes(TEXT) };
+}
+
+/** The fields of a change to the characters of a text, and no other. */
+const TEXT_OP_FIELDS: readonly string[] = ["k", "page", "id", "base", "at", "del", "ins"];
+/** What a paragraph mark of such a change may carry: what belongs to a paragraph and not to its characters. */
+const PARA_FIELDS: ReadonlySet<string> = new Set(["align", "list"]);
+
+/** What is wrong with a change to the characters of a text (`el.text`), if anything; the values in it are walked like all others. */
+function checkTextOp(op: Record<string, unknown>): string | null {
+  const extra = Object.keys(op).find((key) => !TEXT_OP_FIELDS.includes(key));
+  if (extra !== undefined) return `a field that this operation does not have (${extra.slice(0, 40)})`;
+  if (!isId(op.page) || !isId(op.id)) return "it needs a page and an id";
+  if (typeof op.base !== "string") return "the text it was made on is text";
+  if (!isCount(op.at) || !isCount(op.del) || op.at + op.del > op.base.length) return "where it is and how much it takes away are counts within its text";
+  if (!Array.isArray(op.ins) || op.ins.length > MAX_LIST) return "what it puts in is a list of pieces";
+  for (const piece of op.ins) {
+    if (!isObject(piece)) return "a piece is an object";
+    if (Object.hasOwn(piece, "para")) {
+      if (Object.keys(piece).length !== 1 || !isObject(piece.para)) return "a paragraph mark carries its paragraph alone";
+      if (Object.keys(piece.para).some((key) => !PARA_FIELDS.has(key))) return "a paragraph mark carries an alignment and a list";
+    } else if (typeof piece.text !== "string") return "a piece of characters has its text";
+  }
+  return null;
 }
 
 /** The fields of each comment operation, and no other (the other operations are older and are not held to their fields). */
@@ -253,6 +311,36 @@ function checkCommentOp(op: Record<string, unknown>): string | null {
   }
 }
 
+/** The properties of a design that a welcome is refused without, in the order they are asked about. */
+const DESIGN_CHECKED = ["title", "width", "height", "unit", "typeId"] as const;
+
+/**
+ * What is wrong with one of those properties, if anything: a title that is text, a size that is a number above 0 (one that is not
+ * finite is refused by the walk of `checkValue`), and a unit and a type that are text when they are there. A `design` operation is
+ * held to the same rules as a whole design: without this an editor could set `width: 0` or `title: 5`, the server would keep it,
+ * and every later welcome of the room would be refused by every browser that joins.
+ */
+function designPropProblem(key: string, value: unknown): string | null {
+  switch (key) {
+    case "title":
+      return typeof value === "string" ? null : "a design needs a title";
+    case "width":
+    case "height":
+      return typeof value === "number" && value > 0 ? null : "a design needs a size";
+    case "unit":
+    case "typeId":
+      return value === undefined || typeof value === "string" ? null : `${key} is text`;
+    case "audio": {
+      // the sounds of the design, each as a project file's must be (src/core/audioTracks.ts), and no more than a design holds
+      if (value === undefined) return null;
+      if (!Array.isArray(value)) return "the sounds of a design are a list";
+      return readAudioTracks(value).skipped ? "a sound of the design is not one the app can use" : null;
+    }
+    default:
+      return null;
+  }
+}
+
 /** The operations, if every one of them has the form it should; otherwise what is wrong with the first that has not. */
 export function checkOps(value: unknown): Op[] | string {
   if (!Array.isArray(value)) return "a batch is a list of operations";
@@ -264,6 +352,7 @@ export function checkOps(value: unknown): Op[] | string {
     switch (op.k) {
       case "design":
         error = checkProps(op);
+        if (!error && isObject(op.set)) for (const [key, v] of Object.entries(op.set)) error = error ?? designPropProblem(key, v);
         break;
       case "page.add":
         if (!isObject(op.page) || !isId(op.page.id) || !Array.isArray(op.page.elements) || !isIndex(op.index)) error = "page.add needs a page with elements and an index";
@@ -292,11 +381,14 @@ export function checkOps(value: unknown): Op[] | string {
       case "el.set":
         error = !isId(op.page) || !isId(op.id) ? "el.set needs a page and an id" : checkProps(op);
         break;
+      case "el.text":
+        error = checkTextOp(op);
+        break;
       default:
         error = Object.hasOwn(COMMENT_OP_FIELDS, op.k) ? checkCommentOp(op) : `unknown operation ${op.k.slice(0, 40)}`;
     }
     // (a comment and a reply are read field by field above; they count towards what one batch may carry like everything else)
-    for (const part of [op.set, op.page, op.el, op.comment, op.reply]) error = error ?? (part === undefined ? null : checkValue(part, "", 0, budget));
+    for (const part of [op.set, op.page, op.el, op.comment, op.reply, op.base, op.ins]) error = error ?? (part === undefined ? null : checkValue(part, "", 0, budget));
     if (error) return `${op.k}: ${error}`;
   }
   return value as Op[];
@@ -343,7 +435,7 @@ export function checkSets(before: Design, after: Design, ops: readonly Op[]): st
   };
   const asked = new Map<string, Set<string>>();
   for (const op of ops) {
-    if (op.k !== "el.set") continue;
+    if (op.k !== "el.set" && op.k !== "el.text") continue;
     let onPage = asked.get(op.page);
     if (!onPage) asked.set(op.page, (onPage = new Set()));
     if (onPage.has(op.id)) continue;
@@ -366,9 +458,10 @@ export function checkSets(before: Design, after: Design, ops: readonly Op[]): st
  */
 export function checkDesign(value: unknown): string | null {
   if (!isObject(value)) return "a design is an object";
-  if (typeof value.title !== "string") return "a design needs a title";
-  for (const size of [value.width, value.height]) if (typeof size !== "number" || size <= 0) return "a design needs a size"; // a size that is not finite is refused by the walk below
-  for (const key of ["unit", "typeId"]) if (value[key] !== undefined && typeof value[key] !== "string") return `${key} is text`;
+  for (const key of DESIGN_CHECKED) {
+    const problem = designPropProblem(key, value[key]);
+    if (problem) return problem;
+  }
   if (!Array.isArray(value.pages) || value.pages.length < 1) return "a design needs pages";
   for (const page of value.pages) {
     if (!isObject(page) || !isId(page.id) || !Array.isArray(page.elements)) return "a page needs an id and its elements";
@@ -427,6 +520,8 @@ export function parseServerMsg(value: unknown): ServerMsg | string | null {
       return typeof value.reason === "string" && DENIED_REASONS.has(value.reason) ? { t: "denied", reason: value.reason as DeniedReason } : "denied: a reason that nobody has";
     case "pong":
       return { t: "pong" };
+    case "taken":
+      return isId(value.id) && isCount(value.peer) ? { t: "taken", id: value.id, peer: value.peer } : "taken: a text and a person";
     default:
       return null;
   }

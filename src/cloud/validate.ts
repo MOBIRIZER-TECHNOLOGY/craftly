@@ -244,10 +244,9 @@ export function readChanges(value: unknown, since: number): Changes {
  * `GET /api/spaces/:s/designs/:id`: the design, checked as a hostile room's is and brought to this release's format, its
  * revision and its thumbnail (dropped when it is not a JPEG or PNG data address). `NewerDesign` for one a newer Craftly made.
  */
-export function readRemoteDesign(value: unknown, id: string): { design: Design; rev: number; thumbnail: string | undefined } {
-  const v = obj(value, "the answer");
-  const rev = whole(v.rev, "a revision", 1);
-  const given = obj(v.design, "a design");
+/** A design that a server sent for `id`, checked as a hostile room's is and brought to the current version. */
+function remoteDesign(value: unknown, id: string): Design {
+  const given = obj(value, "a design");
   if (given.id !== id) throw new BadAnswer("the design is not the one that was asked for");
   // a link to a room is this device's own, never a server's: one that came with a design is refused with it
   if ("live" in given) throw new BadAnswer("a design came with a live link");
@@ -261,12 +260,70 @@ export function readRemoteDesign(value: unknown, id: string): { design: Design; 
     throw new BadAnswer("a design that cannot be read");
   }
   if (typeof design.createdAt !== "number" || typeof design.updatedAt !== "number" || !Array.isArray(design.pages)) throw new BadAnswer("a design without its dates or pages");
+  return design;
+}
+
+export function readRemoteDesign(value: unknown, id: string): { design: Design; rev: number; thumbnail: string | undefined } {
+  const v = obj(value, "the answer");
+  const rev = whole(v.rev, "a revision", 1);
+  const design = remoteDesign(v.design, id);
   const thumbnail = typeof v.thumbnail === "string" && v.thumbnail.length <= MAX_THUMBNAIL && THUMBNAIL.test(v.thumbnail) ? v.thumbnail : undefined;
   return { design, rev, thumbnail };
 }
 
+/** A named version of a design in a space (`GET …/designs/:id/versions`, `named`). */
+export interface SharedVersion {
+  id: string;
+  name: string;
+  at: number;
+  /** who made it: their id, and their name then */
+  by: string;
+  byName: string;
+}
+
+const MAX_NAMED_ANSWER = 200;
+
+function sharedVersion(value: unknown): SharedVersion {
+  const v = obj(value, "a version");
+  return {
+    id: matching(v.id, SERVER_ID, "a version's id"),
+    name: text(v.name, "a version's name", 200, 1),
+    at: time(v.at, "when a version was made"),
+    by: matching(v.by, SERVER_ID, "who made a version"),
+    byName: text(v.byName, "the name of who made a version"),
+  };
+}
+
+/** `GET …/designs/:id/versions`: the named versions, newest first (a server from before them sends none). */
+export function readNamedList(value: unknown): SharedVersion[] {
+  const v = obj(value, "the answer");
+  if (v.named === undefined) return [];
+  return list(v.named, "the named versions", MAX_NAMED_ANSWER).map(sharedVersion);
+}
+
+/** `GET …/designs/:id/versions/:v`: a named version with its design. */
+export function readNamed(value: unknown, id: string, version: string): SharedVersion & { design: Design } {
+  const v = obj(value, "the answer");
+  const details = sharedVersion(v);
+  if (details.id !== version) throw new BadAnswer("the version is not the one that was asked for");
+  return { ...details, design: remoteDesign(v.design, id) };
+}
+
+/** `PUT …/designs/:id/versions/:v`: when the server made it. */
+export const readNamedMade = (value: unknown): number => time(obj(value, "the answer").at, "when a version was made");
+
 /** `PUT …/designs/:id` and `POST …/restore`. */
 export const readRev = (value: unknown): number => whole(obj(value, "the answer").rev, "a revision", 1);
+
+/**
+ * `PUT …/designs/:id`: the revision, and the folder the server keeps the design in (for a new design whose folder it has not got,
+ * none). A server from before says only the revision: `folderId` is then undefined.
+ */
+export function readPut(value: unknown): { rev: number; folderId?: string | null } {
+  const v = obj(value, "the answer");
+  const rev = whole(v.rev, "a revision", 1);
+  return v.folderId === undefined ? { rev } : { rev, folderId: safeIdOrNull(v.folderId, "a folder") };
+}
 
 /** `GET …/assets/:id`: a picture's type and its bytes as base64, still to be checked as an upload is (`checkUpload`). */
 export function readRemoteAsset(value: unknown): { mime: string; base64: string } {

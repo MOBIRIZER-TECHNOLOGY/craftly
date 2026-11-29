@@ -9,20 +9,23 @@
  * checks that the design did not change here meanwhile. What the server sends is checked as a hostile room's is (validate.ts);
  * what the server deletes goes to the Trash here; at most 20 conflict copies are made in a run, and then sync stops and says so.
  */
+import { retryAssetImage } from "@/render/images";
+import { retrySound } from "@/render/soundTracks";
+import { retryClip } from "@/render/videos";
 import { m } from "@/i18n";
 import { cacheSharedAsset, getAsset as getLocalAsset, prepareAssetFromFile } from "@/core/assets";
-import { getStoredDesign, getSummary, listDesigns, listFolders, notifyLibrary, subscribeLibrary, summarize, type VersionRecord } from "@/core/library";
+import { getStoredDesign, getSummary, listDesigns, listFolders, notifyLibrary, subscribeLibrary, summarize, unsentNamed, updateVersion, type VersionRecord } from "@/core/library";
 import { uid } from "@/core/ids";
 import { dbDelete, dbGet, dbGetAll, metaGet, metaSet, wrap, writeTransaction } from "@/core/persistence";
 import type { Design, DesignSummary, Folder, SyncRecord, SyncedMeta } from "@/core/types";
 import { blobToDataUrl } from "@/export/encoding";
-import { collectAssetIds, dataUrlToBytes, extensionForMime, portableDesign } from "@/export/projectFormat";
+import { clipIds, collectAssetIds, dataUrlToBytes, extensionForMime, portableDesign } from "@/export/projectFormat";
 import * as api from "./api";
 import { CloudError, type Conn } from "./api";
 import { designLock, heldLocks, SYNC_LOCK, tryLock } from "./locks";
 import { CURSORS_KEY, FOLDERS_KEY, roleIn, updateSession, useCloud, type CloudSession, type Role } from "./state";
 import { setSyncStatus, useSyncStatus } from "./syncStatus";
-import { isDirty, changedHere, metaOf, planSync, type LocalDesign, type SyncAction } from "./syncPlan";
+import { isDirty, changedHere, metaOf, planSync, withLaterChanges, type LocalDesign, type SyncAction } from "./syncPlan";
 import { BadAnswer, MAX_THUMBNAIL, NewerDesign, THUMBNAIL, checkDesign, migrateDesign, type Changes } from "./validate";
 
 /** At most this many "(edited on …)" copies in one run; past that sync stops and says so. */
@@ -56,7 +59,7 @@ export interface SyncOptions {
   fetch?: typeof fetch;
 }
 
-const newReport = (): SyncReport => ({ pulled: 0, pushed: 0, conflicts: 0, trashed: 0, forked: 0, deleted: 0, skipped: 0, live: 0, problems: [], stopped: null });
+export const newReport = (): SyncReport => ({ pulled: 0, pushed: 0, conflicts: 0, trashed: 0, forked: 0, deleted: 0, skipped: 0, live: 0, problems: [], stopped: null });
 
 const connOf = (session: CloudSession, options: SyncOptions): Conn => ({ server: session.server, token: session.token, fetch: options.fetch });
 
@@ -73,7 +76,10 @@ async function syncRecords(): Promise<SyncRecord[]> {
 /** Whether a role may change what is in a space. */
 const writes = (role: Role | null) => role === "owner" || role === "editor";
 
-/** What waits to be sent: designs of the spaces the person may write to that are dirty (content or details), and deletions. */
+/**
+ * What waits to be sent: designs of the spaces the person may write to that are dirty (content or details) or have a named version
+ * made here that the server has not got yet, and deletions.
+ */
 export async function countWaiting(session = useCloud.getState().session): Promise<number> {
   if (!session) return 0;
   const [designs, records] = await Promise.all([waitingDesigns(session), syncRecords()]);
@@ -88,19 +94,26 @@ export async function waitingDesigns(session = useCloud.getState().session): Pro
   if (!session) return ids;
   const [summaries, records] = await Promise.all([listDesigns(), syncRecords()]);
   const byId = new Map(records.map((r) => [r.id, r]));
+  const ofSpaces = new Set<string>();
   for (const summary of summaries) {
     if (!summary.space || !writes(roleIn(summary.space, session))) continue;
+    ofSpaces.add(summary.id);
     const record = byId.get(summary.id) ?? null;
     if (isDirty({ revision: summary.revision ?? null, record }) || Object.keys(changedHere(metaOfSummary(summary), record?.syncedMeta ?? null)).length) ids.add(summary.id);
   }
+  // a named version that has not reached the server would be lost with its design when the account's designs are removed
+  for (const version of await unsentNamed(ofSpaces)) ids.add(version.designId);
   return ids;
 }
 
 /* ---------------- uploads ---------------- */
 
-/** Fetches the uploads a design uses that are not here, checked as any picture from outside is (`checkUpload`). */
-async function fetchAssets(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
-  for (const id of collectAssetIds(design)) {
+/**
+ * Fetches the pictures a design uses that are not here, checked as any picture from outside is (`checkUpload`). Its clips and
+ * sounds come by `fetchClips`.
+ */
+export async function fetchAssets(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
+  for (const id of collectAssetIds(design, { clips: false })) {
     if (await getLocalAsset(id)) continue;
     try {
       const { mime, base64 } = await api.getAsset(conn, space, id);
@@ -117,9 +130,9 @@ async function fetchAssets(conn: Conn, space: string, design: Design, report: Sy
   }
 }
 
-/** Sends the uploads a design uses that the space does not have, before the design. */
-async function sendAssets(conn: Conn, space: string, design: Design): Promise<void> {
-  const ids = collectAssetIds(design);
+/** Sends the pictures a design uses that the space does not have, before the design (its clips and sounds: `sendClips`). */
+export async function sendAssets(conn: Conn, space: string, design: Design): Promise<void> {
+  const ids = collectAssetIds(design, { clips: false });
   if (!ids.length) return;
   const missing = await api.missingAssets(conn, space, ids.slice(0, 1000));
   for (const id of missing) {
@@ -132,6 +145,93 @@ async function sendAssets(conn: Conn, space: string, design: Design): Promise<vo
       // another upload under this id, or one the server will not keep: the design goes without it
       if (error instanceof CloudError && (error.code === "exists" || error.code === "bad-request")) continue;
       throw error;
+    }
+  }
+}
+
+/**
+ * Fetches the clips and sounds a design uses that are not here (docs/ACCOUNTS.md, "Clips and sounds"), checked as any upload from
+ * outside is. One the space has not got (it stayed on the device it was added on: too large for the server, or the space full)
+ * is left out, and the design keeps an empty box for it.
+ */
+export async function fetchClips(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
+  for (const id of clipIds(design)) {
+    if (await getLocalAsset(id)) continue;
+    try {
+      const got = await api.getMedia(conn, space, id);
+      if (!got) continue;
+      const file = new File([got.blob], `${m.cloud.sync.clipName}.${extensionForMime(got.mime)}`, { type: got.mime });
+      const asset = await prepareAssetFromFile(file, id);
+      await cacheSharedAsset({ ...asset, space });
+      retryAssetImage(id);
+      retryClip(id);
+      retrySound(id);
+    } catch (error) {
+      if (offline(error)) throw error;
+      report.problems.push(m.cloud.sync.clipFailed);
+    }
+  }
+}
+
+/**
+ * Sends the clips and sounds a design uses that the space has not got, before the design, as its pictures go. One the server will
+ * not keep (too large, the space full) stays on this device and the person is told; the design goes all the same.
+ */
+export async function sendClips(conn: Conn, space: string, design: Design, report: SyncReport): Promise<void> {
+  for (const id of clipIds(design)) {
+    const asset = await getLocalAsset(id);
+    if (!asset || (await api.hasMedia(conn, space, id))) continue;
+    try {
+      await api.putMedia(conn, space, id, asset.blob);
+    } catch (error) {
+      if (!(error instanceof CloudError) || error.code === "offline" || error.status >= 500) throw error;
+      // another clip under this id is the space's already; a clip the server will not keep stays here
+      if (error.code !== "exists") report.problems.push(error.code === "quota" ? m.cloud.sync.full : m.cloud.sync.clipTooBig(asset.name));
+    }
+  }
+}
+
+/* ---------------- named versions ---------------- */
+
+/**
+ * Sends one named version made here to the server (src/cloud/versions.ts), its pictures and clips first, as a design's go: "sent";
+ * "later" when the server has not got the design yet (it goes after it); "dropped" when the server will never keep it (the design
+ * was deleted there, it has 50, or it is not one the server keeps), and it stays a version of this device only.
+ */
+export async function sendNamedVersion(conn: Conn, space: string, record: VersionRecord, report: SyncReport): Promise<"sent" | "later" | "dropped"> {
+  if (!record.name || !record.share) return "dropped";
+  let design: Design;
+  try {
+    design = portableDesign(migrateDesign({ ...record.design, id: record.designId }).design) as Design;
+  } catch {
+    await updateVersion(record.id, { unshare: true });
+    return "dropped";
+  }
+  try {
+    await sendAssets(conn, space, design);
+    await sendClips(conn, space, design, report);
+    await api.putNamed(conn, space, record.share.id, record.name, design);
+  } catch (error) {
+    if (!(error instanceof CloudError)) throw error;
+    if (error.code === "not-found") return "later";
+    if (["deleted", "too-many", "bad-request", "newer", "too-big"].includes(error.code)) {
+      await updateVersion(record.id, { unshare: true });
+      return "dropped";
+    }
+    throw error;
+  }
+  await updateVersion(record.id, { sent: true });
+  return "sent";
+}
+
+/** The named versions of this space's designs that were made here and wait for the server, after the designs went. */
+async function sendNamed(run: SpaceRun, designs: ReadonlySet<string>): Promise<void> {
+  for (const record of await unsentNamed(designs)) {
+    try {
+      await sendNamedVersion(run.conn, run.space, record, run.report);
+    } catch (error) {
+      if (error instanceof CloudError && ["offline", "session", "rate", "busy", "server"].includes(error.code)) throw error;
+      run.report.problems.push(error instanceof CloudError && error.code === "quota" ? m.cloud.sync.full : api.cloudErrorText(error));
     }
   }
 }
@@ -204,10 +304,35 @@ async function giveNewId(id: string): Promise<string | null> {
   return done ? fresh : null;
 }
 
-/** Whether two designs have the same content: their pages, size and comments (not their details or dates). */
-function sameContent(a: Design, b: Design): boolean {
-  const content = (d: Design) => JSON.stringify([d.width, d.height, d.unit ?? null, d.pages, d.comments ?? []]);
-  return content(a) === content(b);
+/**
+ * What of a design is not its content: its id, its details (which sync keeps apart, `SyncedMeta`), its dates, its link to a room,
+ * the format it was written at, and the space a copy of it may carry.
+ */
+const NOT_CONTENT = new Set(["id", "title", "folderId", "starred", "trashedAt", "createdAt", "updatedAt", "live", "version", "space"]);
+
+/** A design's content as text that is the same for the same content, whatever the order its fields came in. */
+function contentText(design: Design): string {
+  const stable = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(stable);
+    if (!value || typeof value !== "object") return value;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) out[key] = stable((value as Record<string, unknown>)[key]);
+    return out;
+  };
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(design)) if (!NOT_CONTENT.has(key)) rest[key] = value;
+  // none is the same as an empty list
+  rest.comments ??= [];
+  rest.audio ??= [];
+  return JSON.stringify(stable(rest));
+}
+
+/**
+ * Whether two designs have the same content: everything but their details and dates (pages, size, type, comments, sounds, guides,
+ * margin, grid ...). A difference in any of it is an edit, which a conflict keeps.
+ */
+export function sameContent(a: Design, b: Design): boolean {
+  return contentText(a) === contentText(b);
 }
 
 /**
@@ -246,7 +371,16 @@ export async function sendOne(id: string, options: SyncOptions = {}): Promise<"i
   if (!isDirty({ revision: summary.revision ?? null, record })) return "in-step";
   if (!writes(role)) return "unsent";
   // (the editor that asks holds the design's lock: a conflict or a new id, which need it, are left to the sync after it closes)
-  const run: SpaceRun = { conn: connOf(session, options), space: summary.space, role: role as Role, device: session.device, report: newReport(), hold: false, full: false };
+  const run: SpaceRun = {
+    conn: connOf(session, options),
+    space: summary.space,
+    role: role as Role,
+    device: session.device,
+    report: newReport(),
+    hold: false,
+    full: false,
+    forks: new Set(),
+  };
   await push(run, id, record?.serverRev ?? null);
   const [after, now] = await Promise.all([getSummary(id), dbGet<SyncRecord>("sync", id)]);
   if (after && !isDirty({ revision: after.revision ?? null, record: now ?? null })) return "in-step";
@@ -282,7 +416,7 @@ export async function keepAsCopy(id: string, options: SyncOptions = {}): Promise
   const space = (await getSummary(copyId))?.space;
   const role = space ? roleIn(space, session) : null;
   if (space && writes(role)) {
-    const run: SpaceRun = { conn: connOf(session, options), space, role: role as Role, device: session.device, report: newReport(), hold: false, full: false };
+    const run: SpaceRun = { conn: connOf(session, options), space, role: role as Role, device: session.device, report: newReport(), hold: false, full: false, forks: new Set() };
     // (offline, or refused: the copy waits here and the next sync sends it)
     await push(run, copyId, null).catch(() => undefined);
   }
@@ -301,6 +435,8 @@ interface SpaceRun {
   hold: boolean;
   /** the space is full: nothing more is sent to it this run */
   full: boolean;
+  /** the new ids designs were given in this run (`fork`): none of them is given another */
+  forks: Set<string>;
 }
 
 async function pull(run: SpaceRun, id: string, expected: string | null | undefined, keep: Partial<SyncedMeta> = {}): Promise<void> {
@@ -308,11 +444,16 @@ async function pull(run: SpaceRun, id: string, expected: string | null | undefin
   try {
     got = await api.getDesign(run.conn, run.space, id);
   } catch (error) {
-    if (error instanceof NewerDesign) return void run.report.problems.push(m.cloud.sync.newer);
+    if (error instanceof NewerDesign) {
+      // left on the server, and the cursor where it was: once Craftly is updated, the design is fetched
+      run.hold = true;
+      return void run.report.problems.push(m.cloud.sync.newer);
+    }
     if (error instanceof CloudError && (error.code === "not-found" || error.code === "deleted")) return; // gone meanwhile: the feed will say so
     throw error;
   }
   await fetchAssets(run.conn, run.space, got.design, run.report);
+  await fetchClips(run.conn, run.space, got.design, run.report);
   const written = await tryLock(designLock(id), () => writeServers(run.space, got, expected, keep));
   if (written === "written") run.report.pulled++;
   else {
@@ -331,15 +472,23 @@ async function push(run: SpaceRun, id: string, baseRev: number | null): Promise<
   if (problem) return void run.report.problems.push(m.cloud.sync.refused(summary.title));
   const sentRevision = summary.revision ?? null;
   const thumbnail = summary.thumbnail && summary.thumbnail.length <= MAX_THUMBNAIL && THUMBNAIL.test(summary.thumbnail) ? summary.thumbnail : undefined;
-  let rev: number;
+  let sent: Awaited<ReturnType<typeof api.putDesign>>;
+  let putting = false;
   try {
     await sendAssets(run.conn, run.space, design);
-    rev = await api.putDesign(run.conn, run.space, design, baseRev, thumbnail);
+    await sendClips(run.conn, run.space, design, run.report);
+    putting = true;
+    sent = await api.putDesign(run.conn, run.space, design, baseRev, thumbnail);
   } catch (error) {
     if (!(error instanceof CloudError)) throw error;
     switch (error.code) {
       case "conflict":
         return conflict(run, id, typeof error.extra.rev === "number" ? error.extra.rev : null);
+      case "not-found":
+        // a design the server had, whose deletion it no longer keeps (purged after 90 days): as a deleted one, sent as a new design
+        if (putting && baseRev !== null) return fork(run, id);
+        run.report.problems.push(m.cloud.sync.refused(summary.title));
+        return;
       case "exists":
       case "deleted":
         return fork(run, id);
@@ -370,9 +519,15 @@ async function push(run: SpaceRun, id: string, baseRev: number | null): Promise<
     const sync = tx.objectStore("sync");
     const before = await wrap<SyncRecord | undefined>(sync.get(id));
     const now = await wrap<DesignSummary | undefined>(tx.objectStore("summaries").get(id));
-    // a new design sent its details with its content; one the server had keeps the details that were in step
-    const syncedMeta = baseRev === null || !before?.syncedMeta ? metaOfSummary(summary) : before.syncedMeta;
-    sync.put({ id, space: run.space, serverRev: rev, syncedRevision: now ? sentRevision : null, syncedMeta } satisfies SyncRecord);
+    // a new design sent its details with its content, and they are in step as the server kept them: a folder the server has not got
+    // (it could not be sent: the space full) is none there and still waits to be sent, rather than the feed's none being taken for a
+    // change made elsewhere. One the server had keeps the details that were in step.
+    const kept = sent.folderId === undefined ? {} : { folderId: sent.folderId };
+    const syncedMeta = baseRev === null || !before?.syncedMeta ? { ...metaOfSummary(summary), ...kept } : before.syncedMeta;
+    // deleted for good while it was being sent (deleteForever takes no lock of the design): the server has it now, so its deletion
+    // waits to be sent, as a tombstone; a record without one would have the next run take it back from the feed
+    const deleted = now ? {} : { tombstone: true };
+    sync.put({ id, space: run.space, serverRev: sent.rev, syncedRevision: now ? sentRevision : null, syncedMeta, ...deleted } satisfies SyncRecord);
   });
   run.report.pushed++;
 }
@@ -390,12 +545,17 @@ async function conflict(run: SpaceRun, id: string, rev: number | null): Promise<
   try {
     got = await api.getDesign(run.conn, run.space, id);
   } catch (error) {
-    if (error instanceof NewerDesign) return void run.report.problems.push(m.cloud.sync.newer);
+    if (error instanceof NewerDesign) {
+      // the edit here stays waiting, and the cursor where it was
+      run.hold = true;
+      return void run.report.problems.push(m.cloud.sync.newer);
+    }
     if (error instanceof CloudError && (error.code === "not-found" || error.code === "deleted")) return fork(run, id);
     throw error;
   }
   if (rev !== null && got.rev < rev) return; // the feed is ahead of the design: the next run looks again
   await fetchAssets(run.conn, run.space, got.design, run.report);
+  await fetchClips(run.conn, run.space, got.design, run.report);
   const copyId = uid("d");
   const made = await tryLock(designLock(id), () =>
     writeTransaction(["designs", "summaries", "versions", "sync"], async (tx) => {
@@ -433,12 +593,22 @@ async function conflict(run: SpaceRun, id: string, rev: number | null): Promise<
   await push(run, copyId, null);
 }
 
+/**
+ * Gives the design here a new id and sends it as a new design. At most once to a design in a run: a server that answers for the new
+ * id too that it has another design under it (or deleted it) is not believed again; the design waits under the id it has, and the
+ * run says so.
+ */
 async function fork(run: SpaceRun, id: string): Promise<void> {
+  if (run.forks.has(id)) {
+    run.report.problems.push(m.cloud.sync.refused((await getSummary(id))?.title ?? ""));
+    return;
+  }
   const fresh = await tryLock(designLock(id), () => giveNewId(id));
   if (!fresh) {
     run.hold = true;
     return;
   }
+  run.forks.add(fresh);
   run.report.forked++;
   await push(run, fresh, null);
 }
@@ -498,7 +668,7 @@ async function metaPush(run: SpaceRun, id: string, patch: Partial<SyncedMeta>): 
 }
 
 /** Takes the server's details where they did not change here; the content stays in step when it was. */
-async function metaPull(run: SpaceRun, id: string, meta: SyncedMeta, remote: SyncedMeta): Promise<void> {
+async function metaPull(run: SpaceRun, id: string, planned: SyncedMeta, remote: SyncedMeta, local: SyncedMeta): Promise<void> {
   const done = await tryLock(designLock(id), () =>
     writeTransaction(["designs", "summaries", "sync"], async (tx) => {
       const designs = tx.objectStore("designs");
@@ -510,6 +680,8 @@ async function metaPull(run: SpaceRun, id: string, meta: SyncedMeta, remote: Syn
         wrap<SyncRecord | undefined>(sync.get(id)),
       ]);
       if (!design || !summary || !record) return true;
+      // a detail changed here while this run went on (a rename, a star: updateSummary takes no lock of the design) is kept
+      const meta = withLaterChanges(planned, local, metaOfSummary(summary));
       const revision = uid("revision");
       designs.put({ ...design, ...meta });
       summaries.put({ ...summary, ...meta, revision });
@@ -554,7 +726,7 @@ async function act(run: SpaceRun, action: SyncAction, local: Map<string, LocalDe
       if (mayWrite) await metaPush(run, action.id, action.patch);
       return;
     case "meta-pull":
-      return metaPull(run, action.id, action.meta, action.remote);
+      return metaPull(run, action.id, action.meta, action.remote, action.local);
     case "skip":
       run.report.skipped++;
       run.hold = true;
@@ -671,6 +843,7 @@ async function claim(run: SpaceRun, id: string, summary: DesignSummary): Promise
     throw error;
   }
   await fetchAssets(run.conn, run.space, got.design, run.report);
+  await fetchClips(run.conn, run.space, got.design, run.report);
   const mine = await getStoredDesign(id);
   // (only a design of this device only is taken as the server's: one of another space stays in it, under a new id)
   const same = !summary.space && !!mine && mine.title === got.design.title && sameContent(mine, got.design);
@@ -690,7 +863,7 @@ async function claim(run: SpaceRun, id: string, summary: DesignSummary): Promise
 }
 
 async function syncSpace(conn: Conn, space: string, role: Role, device: string, report: SyncReport): Promise<void> {
-  const run: SpaceRun = { conn, space, role, device, report, hold: false, full: false };
+  const run: SpaceRun = { conn, space, role, device, report, hold: false, full: false, forks: new Set() };
   if (writes(role)) await pushFolders(run);
 
   const cursors = await metaGet<Record<string, number>>(CURSORS_KEY, {});
@@ -740,6 +913,7 @@ async function syncSpace(conn: Conn, space: string, role: Role, device: string, 
       report.problems.push(error instanceof BadAnswer ? m.cloud.errors["bad-answer"] : api.cloudErrorText(error));
     }
   }
+  if (writes(role)) await sendNamed(run, new Set(local.keys()));
   if (!run.hold && cursor !== since) {
     const now = await metaGet<Record<string, number>>(CURSORS_KEY, {});
     await metaSet(CURSORS_KEY, { ...now, [space]: cursor });

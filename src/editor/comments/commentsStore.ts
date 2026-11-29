@@ -8,7 +8,7 @@ import { COMMENT_COLORS } from "@/core/comments";
 import type { CommentAnchor, CommentAuthor, Design, DesignComment, ID } from "@/core/types";
 import { m } from "@/i18n";
 import { create } from "zustand";
-import { shownName, usePresence } from "../live/presence";
+import { myName, shownName, usePresence } from "../live/presence";
 
 export type CommentFilter = "open" | "resolved" | "all";
 
@@ -72,10 +72,14 @@ function nameIndex(name: string): number {
 /**
  * This person as the author of a comment: the name they gave for working together (the Share panel), "You" when they gave none
  * outside a shared design and "Guest" with their number inside one; the colour of their presence in a shared design, and one
- * chosen by the name otherwise. Only the place of the colour in the list is kept, never a colour.
+ * chosen by the name otherwise. Only the place of the colour in the list is kept, never a colour. In a room whose people the
+ * server knows (a team's), it is the name of their account, whatever they typed: the server signs every comment and reply with
+ * it (src/collab/room.ts, `signed`), so this person sees under their comment the name everybody else does.
  */
 export function myAuthor(): CommentAuthor {
-  const { name, me } = usePresence.getState();
+  const state = usePresence.getState();
+  const { me } = state;
+  const name = myName(state);
   if (me !== null) return { name: shownName(name, me), colorIndex: Math.abs(Math.trunc(me)) % COMMENT_COLORS };
   const shown = name || m.editor.comments.you;
   return { name: shown, colorIndex: nameIndex(shown) };

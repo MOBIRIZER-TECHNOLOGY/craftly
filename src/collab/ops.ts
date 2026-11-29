@@ -13,13 +13,19 @@
  * id, the dates, the folder, the star and the trash of a design belong to each person's own library.
  */
 import { MAX_COMMENTS, MAX_REPLIES, type CommentPatch, type ReplyPatch } from "@/core/comments";
-import type { CommentReply, Design, DesignComment, DesignElement, GroupElement, ID, Page } from "@/core/types";
+import type { CommentReply, Design, DesignComment, DesignElement, GroupElement, ID, Page, TextElement } from "@/core/types";
+import { applySplice, flatText, rebase, textSplice, type TextPiece } from "./text";
 
 export type Props = Record<string, unknown>;
 
-/** The properties of a design that are shared; `guides` is the only one that may be absent. */
-export const DESIGN_KEYS = ["title", "typeId", "width", "height", "unit", "guides"] as const;
+/**
+ * The properties of a design that are shared; `guides` and `audio` (the sounds of the design, a list that is set whole) are the
+ * ones that may be absent. A browser from before the sounds leaves `audio` alone, as it does any property it does not share.
+ */
+export const DESIGN_KEYS = ["title", "typeId", "width", "height", "unit", "guides", "audio"] as const;
 const DESIGN_SET: ReadonlySet<string> = new Set(DESIGN_KEYS);
+/** The shared properties of a design that an operation may take away. */
+const DESIGN_OPTIONAL = ["guides", "audio"] as const;
 
 export type Op =
   | { k: "design"; set?: Props; unset?: string[] }
@@ -31,7 +37,17 @@ export type Op =
   | { k: "el.del"; page: ID; id: ID }
   | { k: "el.move"; page: ID; id: ID; parent: ID | null; index: number }
   | { k: "el.set"; page: ID; id: ID; set?: Props; unset?: string[] }
+  | TextOp
   | CommentOp;
+
+/**
+ * A change to the characters of a text box, made where they are now (text.ts): from `at`, take `del` positions away and put `ins`
+ * there, on the text as it was when the change was made (`base`, its plain line). Applied to a text that has changed since, it
+ * is moved onto it first, so that two people typing in one box both keep their letters. It is sent only to a server that said in
+ * its welcome that it merges text, and the server passes on what it makes of it as an `el.set` of the paragraphs, which every
+ * browser understands (docs/COLLABORATION.md, "Two people typing in one text box").
+ */
+export type TextOp = { k: "el.text"; page: ID; id: ID; base: string; at: number; del: number; ins: TextPiece[] };
 
 /**
  * The operations of comments (docs/COLLABORATION.md, "Comments"). Each touches one comment or one reply, named by its id, so that two
@@ -155,7 +171,7 @@ function diffList<T extends { id: ID }>(prev: readonly T[], next: readonly T[], 
   });
 }
 
-function diffElements(out: Pieces, page: ID, parent: ID | null, prev: readonly DesignElement[], next: readonly DesignElement[]): void {
+function diffElements(out: Pieces, page: ID, parent: ID | null, prev: readonly DesignElement[], next: readonly DesignElement[], text: boolean): void {
   if (prev === next) return;
   diffList(
     prev,
@@ -166,9 +182,14 @@ function diffElements(out: Pieces, page: ID, parent: ID | null, prev: readonly D
       add: (el, index) => out.add.push({ k: "el.add", page, parent, index, el }),
       both: (a, b) => {
         if (a === b) return;
-        const props = diffProps(a as unknown as Props, b as unknown as Props, keysOf(a, b, ELEMENT_FIXED));
+        // the characters of a text that is still a text go as a splice, which is merged with what others type (TextOp)
+        const splice = text && a.type === "text" && b.type === "text" && a.paragraphs !== b.paragraphs ? textSplice(a.paragraphs, b.paragraphs) : undefined;
+        const keys = keysOf(a, b, ELEMENT_FIXED);
+        if (splice !== undefined) keys.delete("paragraphs");
+        const props = diffProps(a as unknown as Props, b as unknown as Props, keys);
         if (props) out.set.push({ k: "el.set", page, id: b.id, ...props });
-        if (a.type === "group" && b.type === "group") diffElements(out, page, b.id, a.children, b.children);
+        if (splice) out.set.push({ k: "el.text", page, id: b.id, base: flatText((a as TextElement).paragraphs), ...splice });
+        if (a.type === "group" && b.type === "group") diffElements(out, page, b.id, a.children, b.children, text);
       },
     },
     (a, b) => a.type === b.type,
@@ -236,9 +257,11 @@ function diffComments(prev: readonly DesignComment[], next: readonly DesignComme
 
 /**
  * The operations that take a copy of `prev` to `next`: deletions first, then changes, then moves, then additions; the comments
- * last, so that a page that comes back is there before the comments on it.
+ * last, so that a page that comes back is there before the comments on it. With `text`, a change to the characters of a text box
+ * is a splice (`el.text`) instead of its paragraphs set whole: for a server that merges text.
  */
-export function diffDesign(prev: Design, next: Design): Op[] {
+export function diffDesign(prev: Design, next: Design, opts: { text?: boolean } = {}): Op[] {
+  const text = opts.text === true;
   if (prev === next) return [];
   const out: Pieces = { del: [], set: [], move: [], add: [] };
   const design = diffProps(prev as unknown as Props, next as unknown as Props, DESIGN_KEYS);
@@ -255,7 +278,7 @@ export function diffDesign(prev: Design, next: Design): Op[] {
           if (a === b) return;
           const props = diffProps(a as unknown as Props, b as unknown as Props, keysOf(a, b, PAGE_FIXED));
           if (props) out.set.push({ k: "page.set", id: b.id, ...props });
-          diffElements(out, b.id, null, a.elements, b.elements);
+          diffElements(out, b.id, null, a.elements, b.elements, text);
         },
       },
       () => true,
@@ -268,7 +291,27 @@ export function diffDesign(prev: Design, next: Design): Op[] {
 
 const clamp = (index: number, length: number) => (Number.isFinite(index) ? Math.max(0, Math.min(length, Math.trunc(index))) : length);
 
+/**
+ * The work a batch has done so far, in elements and pages walked or copied: what `applyOps` weighs against a limit. A batch
+ * is small and a design may be large, so it is the design that decides the cost of most operations (one that moves the last
+ * of 100,000 elements walks and copies all of them), and a batch of 10,000 of them could hold the server for seconds.
+ */
+let spent = 0;
+let limit = Infinity;
+const charge = (n: number): void => {
+  spent += n;
+  if (spent > limit) throw new TooMuchWork();
+};
+
+/** Thrown by `applyOps` when a batch would take more work than it was given (`limits.work`). */
+export class TooMuchWork extends Error {
+  constructor() {
+    super("this batch of edits would take too long to apply");
+  }
+}
+
 function insertAt<T>(list: readonly T[], index: number, item: T): T[] {
+  charge(list.length);
   const out = list.slice();
   out.splice(clamp(index, out.length), 0, item);
   return out;
@@ -293,6 +336,7 @@ function withProps<T extends object>(obj: T, set: Props | undefined, unset: read
 
 /** Looks for an element at any depth, the way `edit` does. */
 function findElement(list: readonly DesignElement[], id: ID): DesignElement | null {
+  charge(list.length);
   for (const el of list) {
     if (el.id === id) return el;
     if (el.type === "group") {
@@ -305,6 +349,8 @@ function findElement(list: readonly DesignElement[], id: ID): DesignElement | nu
 
 /** The list with the element `id`, wherever it is, replaced by what `fn` makes of it (null takes it out); the same list when there is none. */
 function edit(list: readonly DesignElement[], id: ID, fn: (el: DesignElement) => DesignElement | null): readonly DesignElement[] {
+  // (walked, and copied when something changes: twice its length at most)
+  charge(list.length * 2);
   for (let i = 0; i < list.length; i++) {
     const el = list[i];
     if (el.id === id) {
@@ -335,6 +381,7 @@ function insertElement(list: readonly DesignElement[], parent: ID | null, index:
 
 /** The id of every one of these elements, the children of groups included, in order. */
 const idList = (list: readonly DesignElement[], into: ID[] = []): ID[] => {
+  charge(list.length);
   for (const el of list) {
     into.push(el.id);
     if (el.type === "group") idList(el.children, into);
@@ -377,6 +424,7 @@ function allNew(used: IdCounts, ids: readonly ID[]): boolean {
 }
 
 function inPage(d: Design, pageId: ID, fn: (page: Page) => Page): Design {
+  charge(d.pages.length * 2);
   const i = d.pages.findIndex((p) => p.id === pageId);
   if (i < 0) return d;
   const made = fn(d.pages[i]);
@@ -409,19 +457,22 @@ function step(d: Design, op: Op, used?: IdCounts): Design {
       for (const [k, v] of Object.entries(op.set ?? {})) {
         if (DESIGN_SET.has(k) && v !== undefined && !jsonEqual((out as unknown as Props)[k], v)) out = { ...out, [k]: v };
       }
-      if (op.unset?.includes("guides") && out.guides !== undefined) {
-        const { guides: _guides, ...rest } = out;
-        out = rest;
+      for (const key of DESIGN_OPTIONAL) {
+        if (!op.unset?.includes(key) || out[key] === undefined) continue;
+        const { [key]: _gone, ...rest } = out;
+        out = rest as Design;
       }
       return out;
     }
     case "page.add": {
+      charge(d.pages.length);
       const ids = [op.page.id, ...idList(op.page.elements)];
       if (!allNew(used ?? countIds(d), ids)) return d;
       if (used) taken(used, ids);
       return { ...d, pages: insertAt(d.pages, op.index, op.page) };
     }
     case "page.del": {
+      charge(d.pages.length * 2);
       if (d.pages.length < 2 || !d.pages.some((p) => p.id === op.id)) return d;
       // (every page of that id goes, should a design have come with two)
       if (used) for (const p of d.pages) if (p.id === op.id) freed(used, [p.id, ...idList(p.elements)]);
@@ -431,6 +482,7 @@ function step(d: Design, op: Op, used?: IdCounts): Design {
       return out;
     }
     case "page.move": {
+      charge(d.pages.length * 2);
       const from = d.pages.findIndex((p) => p.id === op.id);
       if (from < 0) return d;
       const rest = d.pages.filter((_, i) => i !== from);
@@ -470,6 +522,14 @@ function step(d: Design, op: Op, used?: IdCounts): Design {
       });
     case "el.set":
       return inElements(d, op.page, (list) => edit(list, op.id, (el) => withProps(el, op.set, op.unset, ELEMENT_FIXED)));
+    case "el.text":
+      return inElements(d, op.page, (list) =>
+        edit(list, op.id, (el) => {
+          if (el.type !== "text") return el;
+          const paragraphs = applySplice(el.paragraphs, rebase(op.base, flatText(el.paragraphs), op, charge), charge);
+          return jsonEqual(paragraphs, el.paragraphs) ? el : { ...el, paragraphs };
+        }),
+      );
     case "comment.add": {
       const list = d.comments ?? [];
       // a comment whose id is there already (the same batch twice), on a page that is not there, or one too many, is not added
@@ -528,14 +588,183 @@ function withAllowed<T extends object>(obj: T, set: object | undefined, unset: r
   return (out ?? obj) as T;
 }
 
-/** Operations applied one after the other; the same design when none of them changes anything. */
-export function applyOps(design: Design, ops: readonly Op[]): Design {
-  let out = design;
-  // the ids of the design, counted when the first addition asks for them (most batches add nothing) and kept right from then on
-  let used: IdCounts | undefined;
-  for (const op of ops) {
-    if (!used && (op.k === "el.add" || op.k === "page.add")) used = countIds(out);
-    out = step(out, op, used);
+type SetOp = Extract<Op, { k: "el.set" }>;
+
+/**
+ * A run of `el.set` applied in one walk of each page it names, with the same result as applying them one by one: such an
+ * operation changes no id, type or children (ELEMENT_FIXED), so the elements stay where they are, and those of different
+ * elements do not depend on each other. Each goes to the element `edit` would find, the first of that id in the page, depth
+ * first; those of one element are applied in their order. Dragging a selection sends one for each element it holds, and on a
+ * big page, one walk each was most of the cost of the whole batch.
+ */
+function setRun(d: Design, run: readonly SetOp[]): Design {
+  const byPage = new Map<ID, Map<ID, SetOp[]>>();
+  for (const op of run) {
+    let page = byPage.get(op.page);
+    if (!page) byPage.set(op.page, (page = new Map()));
+    const list = page.get(op.id);
+    if (list) list.push(op);
+    else page.set(op.id, [op]);
+  }
+  let out = d;
+  for (const [pageId, pending] of byPage) {
+    out = inElements(out, pageId, (list) => setAll(list, pending));
   }
   return out;
+}
+
+/** The list with the pending changes made to the first element of each id, depth first; the same list when nothing changes. */
+function setAll(list: readonly DesignElement[], pending: Map<ID, SetOp[]>): readonly DesignElement[] {
+  let out: DesignElement[] | null = null;
+  for (let i = 0; i < list.length && pending.size; i++) {
+    charge(1);
+    const el = list[i];
+    let made = el;
+    const mine = pending.get(el.id);
+    if (mine) {
+      pending.delete(el.id);
+      for (const op of mine) made = withProps(made, op.set, op.unset, ELEMENT_FIXED);
+    }
+    if (made.type === "group" && pending.size) {
+      const inner = setAll(made.children, pending);
+      if (inner !== made.children) made = { ...made, children: inner as DesignElement[] } as GroupElement;
+    }
+    if (made !== el) {
+      if (!out) {
+        charge(list.length);
+        out = list.slice();
+      }
+      out[i] = made;
+    }
+  }
+  return out ?? list;
+}
+
+type DelOp = Extract<Op, { k: "el.del" }>;
+
+/**
+ * A run of `el.del` applied in one walk of each page it names, with the same result as one by one: each takes away the first
+ * element of its id, depth first, with what it holds (`edit` with null). An id named twice takes away two, should a design
+ * have come with two; an element inside one that is taken away goes with it, and its own `el.del` then finds nothing, as it
+ * would have one by one. Deleting a big selection sends one for each element.
+ */
+function delRun(d: Design, run: readonly DelOp[], used: IdCounts | undefined): Design {
+  const byPage = new Map<ID, Map<ID, number>>();
+  for (const op of run) {
+    let page = byPage.get(op.page);
+    if (!page) byPage.set(op.page, (page = new Map()));
+    page.set(op.id, (page.get(op.id) ?? 0) + 1);
+  }
+  let out = d;
+  for (const [pageId, pending] of byPage) out = inElements(out, pageId, (list) => delAll(list, pending, used));
+  return out;
+}
+
+function delAll(list: readonly DesignElement[], pending: Map<ID, number>, used: IdCounts | undefined): readonly DesignElement[] {
+  let out: DesignElement[] | null = null;
+  let i = 0;
+  for (; i < list.length && pending.size; i++) {
+    charge(1);
+    const el = list[i];
+    const left = pending.get(el.id);
+    let made: DesignElement | null = el;
+    if (left) {
+      if (left > 1) pending.set(el.id, left - 1);
+      else pending.delete(el.id);
+      if (used) freed(used, idList([el]));
+      made = null;
+    } else if (el.type === "group") {
+      const inner = delAll(el.children, pending, used);
+      if (inner !== el.children) made = { ...el, children: inner as DesignElement[] } as GroupElement;
+    }
+    if (made !== el && !out) {
+      charge(list.length);
+      out = list.slice(0, i);
+    }
+    if (out && made) out.push(made);
+  }
+  if (!out) return list;
+  // what the walk did not reach, once nothing was left to take away
+  for (; i < list.length; i++) out.push(list[i]);
+  return out;
+}
+
+/**
+ * Operations applied one after the other; the same design when none of them changes anything. With `limits.work`, it throws
+ * `TooMuchWork` once the batch has walked or copied that many elements and pages, and it sets `limits.used` to the work it
+ * took: the server gives each batch a limit (`MAX_BATCH_WORK` in protocol.ts) and each connection an allowance over time
+ * (`Peer.work`), so that neither one batch nor a stream of them can hold every room still.
+ */
+export function applyOps(design: Design, ops: readonly Op[], limits: { work?: number; used?: number } = {}): Design {
+  spent = 0;
+  limit = limits.work ?? Infinity;
+  try {
+    let out = design;
+    // the ids of the design, counted when the first addition asks for them (most batches add nothing) and kept right from then on
+    let used: IdCounts | undefined;
+    for (let i = 0; i < ops.length;) {
+      const op = ops[i];
+      // a run of changes to properties, or of deletions, takes one walk of each page it names
+      if (op.k === "el.set" || op.k === "el.del") {
+        let end = i + 1;
+        while (end < ops.length && ops[end].k === op.k) end++;
+        const run = ops.slice(i, end);
+        // An id that is in the design twice (a design this code did not make) is the one case where one walk and one by one
+        // differ: which of the two a deletion takes, with what it holds, and which a change goes to (one by one, it goes on to
+        // the second when it would change nothing in the first). Such a run goes one by one.
+        used ??= countIds(out);
+        const counts = used;
+        if (run.some((o) => (counts.get((o as SetOp | DelOp).id) ?? 0) > 1)) for (const o of run) out = step(out, o, counts);
+        else out = op.k === "el.set" ? setRun(out, run as SetOp[]) : delRun(out, run as DelOp[], counts);
+        i = end;
+        continue;
+      }
+      if (!used && (op.k === "el.add" || op.k === "page.add")) used = countIds(out);
+      out = step(out, op, used);
+      i++;
+    }
+    return out;
+  } finally {
+    // how much it took (or had taken when it was stopped), for a caller that counts it
+    limits.used = spent;
+    spent = 0;
+    limit = Infinity;
+  }
+}
+
+/**
+ * The same batch with each `el.text` replaced by an `el.set` of the paragraphs it leaves, as it leaves them applied to `design`:
+ * what the server passes on, and what goes to a server that does not merge text. A text that is not there (any more) needs none.
+ */
+export function plainText(design: Design, ops: readonly Op[]): Op[] {
+  if (!ops.some((op) => op.k === "el.text")) return ops as Op[];
+  const out: Op[] = [];
+  let d = design;
+  let from = 0;
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (op.k !== "el.text") continue;
+    d = applyOps(d, ops.slice(from, i));
+    out.push(...ops.slice(from, i));
+    from = i + 1;
+    const next = applyOp(d, op);
+    const page = next.pages.find((p) => p.id === op.page);
+    const el = next !== d && page ? findIn(page.elements, op.id) : null;
+    d = next;
+    if (el?.type === "text") out.push({ k: "el.set", page: op.page, id: op.id, set: { paragraphs: el.paragraphs } });
+  }
+  out.push(...ops.slice(from));
+  return out;
+}
+
+/** The first element of an id at any depth, without counting work (for `plainText`, after the work was counted). */
+function findIn(list: readonly DesignElement[], id: ID): DesignElement | null {
+  for (const el of list) {
+    if (el.id === id) return el;
+    if (el.type === "group") {
+      const inner = findIn(el.children, id);
+      if (inner) return inner;
+    }
+  }
+  return null;
 }
