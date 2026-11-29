@@ -1,6 +1,7 @@
-import { addAssetFromBlob, assetSrc } from "@/core/assets";
+import { addAssetFromBlob, assetSrc, deleteAsset } from "@/core/assets";
 import { createDesign, createImage, createPage, createShape, createText, solid } from "@/core/factory";
 import { EMU_PER_PX } from "./pptx";
+import { PT_PER_PX } from "./pptxObjects";
 import { openZip, type ZipArchive } from "./zipRead";
 import type { Design, DesignElement, Page, TextParagraph, TextRun } from "@/core/types";
 
@@ -49,7 +50,7 @@ function paragraph(root: Element): TextParagraph {
       ...(properties?.getAttribute("i") === "1" ? { italic: true } : {}),
       ...(properties?.getAttribute("u") ? { underline: true } : {}),
       ...(hex(first(properties ?? root, "solidFill")) ? { color: hex(first(properties ?? root, "solidFill"))! } : {}),
-      ...(numberAttr(properties, "sz") ? { size: numberAttr(properties, "sz") / 100 } : {}),
+      ...(numberAttr(properties, "sz") ? { size: numberAttr(properties, "sz") / 100 / PT_PER_PX } : {}),
       ...(first(properties ?? root, "latin")?.getAttribute("typeface") ? { font: first(properties ?? root, "latin")!.getAttribute("typeface")! } : {}),
     });
   }
@@ -72,12 +73,42 @@ function mediaPath(target: string): string {
   return parts.join("/");
 }
 
-async function picture(root: Element, rels: Map<string, string>, archive: ZipArchive): Promise<DesignElement | null> {
+/** The pictures Craftly takes, by the extension of their part; anything else (EMF, WMF, TIFF...) is left out. */
+const PICTURE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  jpe: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+};
+
+/** What an import left out, so the person can be told. */
+export interface PptxImportReport {
+  /** pictures that are of a kind Craftly does not take, or that could not be read */
+  pictures: number;
+}
+
+async function picture(root: Element, rels: Map<string, string>, archive: ZipArchive, stored: string[], report: PptxImportReport): Promise<DesignElement | null> {
   const embed = first(root, "blip")?.getAttribute("r:embed") ?? first(root, "blip")?.getAttribute("embed");
   const entry = embed ? archive.find(mediaPath(rels.get(embed) ?? "")) : undefined;
   if (!entry) return null;
-  const blob = await archive.read(entry, { type: entry.name.endsWith(".png") ? "image/png" : entry.name.endsWith(".webp") ? "image/webp" : "image/jpeg" });
-  const asset = await addAssetFromBlob(blob, entry.name.split("/").pop() ?? "PowerPoint picture");
+  const type = PICTURE_TYPES[entry.name.split(".").pop()?.toLowerCase() ?? ""];
+  if (!type) {
+    report.pictures++;
+    return null;
+  }
+  let asset;
+  try {
+    const blob = await archive.read(entry, { type });
+    asset = await addAssetFromBlob(blob, entry.name.split("/").pop() ?? "PowerPoint picture");
+  } catch {
+    // a picture the upload check refuses is left out, not the whole presentation
+    report.pictures++;
+    return null;
+  }
+  stored.push(asset.id);
   return createImage({
     ...box(first(root, "spPr") ?? root),
     src: assetSrc(asset.id),
@@ -96,7 +127,8 @@ function textBox(root: Element): DesignElement {
     text,
     paragraphs,
     autoWidth: false,
-    fontSize: firstRun?.size ?? 18,
+    // PowerPoint's own size for text that names none: 18 pt
+    fontSize: firstRun?.size ?? 18 / PT_PER_PX,
     fontFamily: firstRun?.font ?? "Arial",
     color: firstRun?.color ?? "#000000",
     fontWeight: firstRun?.bold ? 700 : 400,
@@ -118,7 +150,21 @@ function rectangle(root: Element): DesignElement {
   });
 }
 
-export async function importPptx(file: File): Promise<Design> {
+/**
+ * Reads a .pptx file into a design (not saved). Pictures that cannot be taken are left out and counted in `report`; when the
+ * import fails, the pictures it stored on the way are taken out again.
+ */
+export async function importPptx(file: File, report: PptxImportReport = { pictures: 0 }): Promise<Design> {
+  const stored: string[] = [];
+  try {
+    return await readPresentation(file, stored, report);
+  } catch (error) {
+    await Promise.all(stored.map((id) => deleteAsset(id).catch(() => undefined)));
+    throw error;
+  }
+}
+
+async function readPresentation(file: File, stored: string[], report: PptxImportReport): Promise<Design> {
   const archive = await openZip(file);
   const presentationEntry = archive.find("ppt/presentation.xml");
   if (!presentationEntry) throw new Error("This is not a PowerPoint presentation.");
@@ -145,7 +191,7 @@ export async function importPptx(file: File): Promise<Design> {
         if (hasText) content.push(textBox(root));
         else if (geometry === "rect") content.push(rectangle(root));
       } else if (root.localName === "pic") {
-        const image = await picture(root, rels, archive);
+        const image = await picture(root, rels, archive, stored, report);
         if (image) content.push(image);
       }
     }

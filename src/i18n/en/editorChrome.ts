@@ -309,6 +309,79 @@ export const editorChrome = {
     pages: "Pages",
     selectHint: "Select a version to preview it.",
     emptyPreview: "Versions you save show up here.",
+    /* named versions */
+    nameThis: "Name this version",
+    nameNew: "Name the design as it is now",
+    nameLabel: "Version name",
+    namePlaceholder: "For example: Sent to the client",
+    nameSave: "Save",
+    nameCancel: "Cancel",
+    named: (name: string) => `Saved as "${name}"`,
+    nameFailed: "Couldn't name this version. Check that your browser has free storage and try again.",
+    tooMany: "This design has 50 named versions. Delete one you no longer need first.",
+    rename: "Rename",
+    renamed: "Version renamed",
+    renameFailed: "Couldn't rename this version. Check your connection and try again.",
+    delete: "Delete",
+    deleteTitle: "Delete this version?",
+    deleteMessage: (name: string, where: "device" | "account" | "team") =>
+      (where === "team"
+        ? `"${name}" is deleted for everybody in the team. The design itself stays as it is.`
+        : where === "account"
+          ? `"${name}" is deleted from your account, on every device. The design itself stays as it is.`
+          : `"${name}" is deleted from this device. The design itself stays as it is.`) as string,
+    deleted: "Version deleted",
+    deleteFailed: "Couldn't delete this version. Check your connection and try again.",
+    filterLabel: "Show",
+    filterAll: "All",
+    filterNamed: "Named",
+    noNamed: "No named versions yet. Name one to find it again easily.",
+    byYou: "you",
+    by: (name: string, ago: string) => `${name} - ${ago}`,
+    sharedTeam: "Shared with the team",
+    sharedAccount: "In your account",
+    waiting: "On this device. It goes to your account when Craftly can reach it.",
+    deviceOnly: "On this device only",
+    sharedHint: (team: boolean) =>
+      (team
+        ? "Named versions are shared with the team. Automatic ones stay on this device."
+        : "Named versions are kept in your account, on all your devices. Automatic ones stay on this device.") as string,
+    unreachable: "Couldn't reach your account, so only the versions on this device are shown.",
+    loadFailed: "Couldn't open this version. Check your connection and try again.",
+    /* comparing */
+    compare: "Compare",
+    compareWithNow: "Compare with now",
+    compareTitle: "Compare two versions",
+    compareFrom: "Older",
+    compareTo: "Newer",
+    now: "Now (the open design)",
+    backToPreview: "Back",
+    compareSame: "These two are the same.",
+    compareSummary: (parts: string[]) => parts.join(", "),
+    pagesAdded: (n: number) => plural(n, { one: `${num(n)} page added`, other: `${num(n)} pages added` }),
+    pagesRemoved: (n: number) => plural(n, { one: `${num(n)} page removed`, other: `${num(n)} pages removed` }),
+    pagesChanged: (n: number) => plural(n, { one: `${num(n)} page changed`, other: `${num(n)} pages changed` }),
+    resized: "the size changed",
+    pageLabel: (n: number) => `Page ${num(n)}`,
+    pageAdded: "Added",
+    pageRemoved: "Removed",
+    pageSame: "No changes",
+    pageMoved: "Moved",
+    pageItself: "Background or notes changed",
+    elementCounts: (added: number, removed: number, changed: number) =>
+      [
+        added ? plural(added, { one: `${num(added)} added`, other: `${num(added)} added` }) : "",
+        removed ? plural(removed, { one: `${num(removed)} removed`, other: `${num(removed)} removed` }) : "",
+        changed ? plural(changed, { one: `${num(changed)} changed`, other: `${num(changed)} changed` }) : "",
+      ]
+        .filter(Boolean)
+        .join(", ") || "No changes",
+    legendAdded: "Added",
+    legendRemoved: "Removed",
+    legendChanged: "Changed",
+    beforeSide: (n: number) => `Page ${num(n)} before`,
+    afterSide: (n: number) => `Page ${num(n)} after`,
+    allPages: "Pages of this version",
   },
 
   /* ---- top bar ---- */

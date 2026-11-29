@@ -7,7 +7,7 @@
  *  - message: a page that wants the new version sends "SKIP_WAITING"; "VERSION" asks which build this worker is, on the
  *    port that comes with the message, so a page can tell whether it already runs it (src/serviceWorker.ts)
  *  - activate: claims the open pages and deletes the caches of older builds, except the build that ran before this one:
- *    a tab that is still open on it may ask for one more of its files
+ *    a tab that is still open on it may ask for one more of its files; the same goes for the runtime files below
  *  - navigation requests: network first, fall back to the cached app shell of this build. Only the app's own page, answered as
  *    a page and as a success, is kept as the shell: an error page of the host, or whatever answers another address
  *    (/robots.txt), is not
@@ -26,6 +26,8 @@ const RUNTIME = "craftly-runtime";
 // an empty cache whose name records which build took over last: the build that was running before this one
 const ACTIVE = "craftly-active-";
 const isRuntimeFile = (url) => url.pathname.endsWith(".wasm");
+// where a build keeps the list of the runtime files it uses, in its own cache
+const RUNTIME_LIST = "./__runtime-files.json";
 // AI model files (about 90 MB) are kept by the app itself, in its own database: a copy here would double the storage
 const isModelFile = (url) => url.pathname.endsWith(".onnx");
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./favicon.svg", "./icon-192.png", "./icon-512.png"];
@@ -57,20 +59,24 @@ self.addEventListener("install", (event) => {
       if (stored && stored.redirected) {
         await cache.put("./index.html", new Response(stored.body, { status: stored.status, statusText: stored.statusText, headers: stored.headers }));
       }
+      let list = null;
       try {
         const res = await fetch("./precache.json", { cache: "no-store" });
-        const { files, runtime = [] } = await res.json();
-        const code = files.filter((f) => /\.(js|css)$/.test(f));
-        const rest = files.filter((f) => !/\.(js|css)$/.test(f));
+        const parsed = await res.json();
+        if (parsed && Array.isArray(parsed.files)) list = { files: parsed.files, runtime: Array.isArray(parsed.runtime) ? parsed.runtime : [] };
+      } catch {
+        /* dev server or unusual hosting: no list of files, and assets are cached lazily instead */
+      }
+      if (list) {
+        const code = list.files.filter((f) => /\.(js|css)$/.test(f));
+        const rest = list.files.filter((f) => !/\.(js|css)$/.test(f));
+        // the code must all be here: a file that cannot be fetched fails the install, and the running worker stays (an install
+        // with a part missing would only fail later, offline, when that part is asked for)
         await cache.addAll(code);
         // fonts and images are best effort: a miss only means they are cached later, on first use
         await Promise.allSettled(rest.map((f) => cache.add(f)));
-        // runtime files of earlier builds that this build no longer uses
-        const keep = new Set(runtime.map((f) => new URL(f, self.location.href).href));
-        const store = await caches.open(RUNTIME);
-        for (const request of await store.keys()) if (!keep.has(request.url)) await store.delete(request);
-      } catch {
-        /* dev server or unusual hosting: assets are cached lazily instead */
+        // which runtime files this build uses, for the clean-up when it takes over (not now: the running build may still need its own)
+        await cache.put(RUNTIME_LIST, new Response(JSON.stringify(list.runtime), { headers: { "content-type": "application/json" } }));
       }
       // no skipWaiting() here: see the message handler
     })(),
@@ -98,6 +104,19 @@ self.addEventListener("activate", (event) => {
         for (const request of await store.keys()) if (isPrivateRequest(request, new URL(request.url))) await store.delete(request);
       }
       await Promise.all(names.filter((name) => /^craftly-(?:active-)?[a-f0-9]{10}$/.test(name) && !keep.has(name)).map((name) => caches.delete(name)));
+      // the runtime files that neither this build nor the one before it uses (a tab still open on that one may ask for them);
+      // nothing is dropped when this build has no list of its own (a dev server)
+      const lists = [];
+      for (const name of [VERSION, before ? "craftly-" + before.slice(ACTIVE.length) : null]) {
+        if (!name || !names.concat(VERSION).includes(name)) continue;
+        const listed = await (await caches.open(name)).match(RUNTIME_LIST);
+        if (listed) lists.push(await listed.json().catch(() => null));
+      }
+      if (lists[0]) {
+        const used = new Set(lists.filter(Array.isArray).flat().map((f) => new URL(f, self.location.href).href));
+        const store = await caches.open(RUNTIME);
+        for (const request of await store.keys()) if (!used.has(request.url)) await store.delete(request);
+      }
       await caches.open(ACTIVE + BUILD_ID);
       await self.clients.claim();
     })(),

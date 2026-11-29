@@ -330,6 +330,14 @@ describe("registerServiceWorker", () => {
       expect(worker.sent).not.toContainEqual({ type: "SKIP_WAITING" });
     });
 
+    it("reloads at once when the new version took over already, because Reload was pressed in another tab", async () => {
+      const { reload, worker, user } = await prompted({ takeOverTimeoutMs: 60_000 });
+      worker.state = "activated";
+      await user.click(reloadButton());
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(worker.sent).not.toContainEqual({ type: "SKIP_WAITING" });
+    });
+
     it("saves the open design first, and only then asks the worker to take over", async () => {
       window.location.hash = "#/design/d1";
       useEditor.setState({ saveState: "unsaved" });

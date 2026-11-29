@@ -308,6 +308,73 @@ export const editorChrome: typeof en = {
     pages: "पेज",
     selectHint: "देखने के लिए कोई वर्शन चुनें।",
     emptyPreview: "आप जो वर्शन सहेजेंगे वे यहाँ दिखेंगे।",
+    /* named versions */
+    nameThis: "इस वर्शन को नाम दें",
+    nameNew: "डिज़ाइन को अभी जैसा है वैसा नाम दें",
+    nameLabel: "वर्शन का नाम",
+    namePlaceholder: "उदाहरण: क्लाइंट को भेजा",
+    nameSave: "सहेजें",
+    nameCancel: "रद्द करें",
+    named: (name: string) => `"${name}" नाम से सहेजा गया`,
+    nameFailed: "इस वर्शन को नाम नहीं दिया जा सका। देखें कि आपके ब्राउज़र में खाली स्टोरेज है और फिर से कोशिश करें।",
+    tooMany: "इस डिज़ाइन के 50 नाम वाले वर्शन हैं। पहले कोई ऐसा वर्शन हटाएँ जिसकी अब ज़रूरत नहीं है।",
+    rename: "नाम बदलें",
+    renamed: "वर्शन का नाम बदला गया",
+    renameFailed: "इस वर्शन का नाम नहीं बदला जा सका। अपना कनेक्शन देखें और फिर से कोशिश करें।",
+    delete: "हटाएँ",
+    deleteTitle: "यह वर्शन हटाएँ?",
+    deleteMessage: (name: string, where: "device" | "account" | "team") =>
+      where === "team"
+        ? `"${name}" टीम में सभी के लिए हटा दिया जाएगा। डिज़ाइन खुद वैसा ही रहेगा।`
+        : where === "account"
+          ? `"${name}" आपके खाते से, हर डिवाइस पर, हटा दिया जाएगा। डिज़ाइन खुद वैसा ही रहेगा।`
+          : `"${name}" इस डिवाइस से हटा दिया जाएगा। डिज़ाइन खुद वैसा ही रहेगा।`,
+    deleted: "वर्शन हटाया गया",
+    deleteFailed: "यह वर्शन हटाया नहीं जा सका। अपना कनेक्शन देखें और फिर से कोशिश करें।",
+    filterLabel: "दिखाएँ",
+    filterAll: "सभी",
+    filterNamed: "नाम वाले",
+    noNamed: "अभी तक कोई नाम वाला वर्शन नहीं है। किसी वर्शन को नाम दें ताकि वह आसानी से फिर मिले।",
+    byYou: "आप",
+    by: (name: string, ago: string) => `${name} - ${ago}`,
+    sharedTeam: "टीम के साथ शेयर किया गया",
+    sharedAccount: "आपके खाते में",
+    waiting: "इस डिवाइस पर। Craftly के आपके खाते तक पहुँचते ही यह वहाँ चला जाएगा।",
+    deviceOnly: "सिर्फ़ इस डिवाइस पर",
+    sharedHint: (team: boolean) =>
+      team
+        ? "नाम वाले वर्शन टीम के साथ शेयर होते हैं। अपने-आप सहेजे गए वर्शन इसी डिवाइस पर रहते हैं।"
+        : "नाम वाले वर्शन आपके खाते में, आपके सभी डिवाइस पर रहते हैं। अपने-आप सहेजे गए वर्शन इसी डिवाइस पर रहते हैं।",
+    unreachable: "आपके खाते तक पहुँचा नहीं जा सका, इसलिए सिर्फ़ इस डिवाइस के वर्शन दिखाए गए हैं।",
+    loadFailed: "यह वर्शन खोला नहीं जा सका। अपना कनेक्शन देखें और फिर से कोशिश करें।",
+    /* comparing */
+    compare: "तुलना करें",
+    compareWithNow: "अभी वाले से तुलना करें",
+    compareTitle: "दो वर्शन की तुलना करें",
+    compareFrom: "पुराना",
+    compareTo: "नया",
+    now: "अभी (खुला हुआ डिज़ाइन)",
+    backToPreview: "वापस",
+    compareSame: "ये दोनों एक जैसे हैं।",
+    compareSummary: (parts: string[]) => parts.join(", "),
+    pagesAdded: (n: number) => `${num(n)} पेज जोड़े गए`,
+    pagesRemoved: (n: number) => `${num(n)} पेज हटाए गए`,
+    pagesChanged: (n: number) => `${num(n)} पेज बदले गए`,
+    resized: "आकार बदला गया",
+    pageLabel: (n: number) => `पेज ${num(n)}`,
+    pageAdded: "जोड़ा गया",
+    pageRemoved: "हटाया गया",
+    pageSame: "कोई बदलाव नहीं",
+    pageMoved: "जगह बदली गई",
+    pageItself: "बैकग्राउंड या नोट्स बदले गए",
+    elementCounts: (added: number, removed: number, changed: number) =>
+      [added ? `${num(added)} जोड़े गए` : "", removed ? `${num(removed)} हटाए गए` : "", changed ? `${num(changed)} बदले गए` : ""].filter(Boolean).join(", ") || "कोई बदलाव नहीं",
+    legendAdded: "जोड़ा गया",
+    legendRemoved: "हटाया गया",
+    legendChanged: "बदला गया",
+    beforeSide: (n: number) => `पेज ${num(n)} पहले`,
+    afterSide: (n: number) => `पेज ${num(n)} बाद में`,
+    allPages: "इस वर्शन के पेज",
   },
 
   designActions: {

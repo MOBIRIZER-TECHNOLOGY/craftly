@@ -21,7 +21,7 @@ vi.mock("./designActions", async (importOriginal) => {
 // Changing the language reloads the page: here only what the menu does before that is checked.
 vi.mock("@/i18n", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/i18n")>();
-  return { ...actual, switchLanguage: vi.fn(async () => undefined) };
+  return { ...actual, switchLanguage: vi.fn(async () => "switched" as const) };
 });
 vi.mock("@/core/library", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/core/library")>();
@@ -314,6 +314,16 @@ describe("<FileMenu>: page view, rulers and settings", () => {
     expect(vi.mocked(switchLanguage)).toHaveBeenCalledWith("hi");
     const kept = JSON.parse(sessionStorage.getItem("craftly.keptView") ?? "null");
     expect(kept).toMatchObject({ designId: storeDesign().id, pageId: "second", zoom: 0.75 });
+  });
+
+  it("says so, and stays in this language, when the design could not be saved before the switch", async () => {
+    await mount();
+    vi.mocked(switchLanguage).mockResolvedValueOnce("unsaved");
+    const user = userEvent.setup({ delay: null });
+    await openMenu(user);
+    await user.click(item(/^Language/));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "हिन्दी" }));
+    expect(await screen.findByText(/could not save your changes, so the language stays as it is/)).toBeTruthy();
   });
 
   it("opens the Settings dialog from Settings, which repeats no toggle of the menu", async () => {

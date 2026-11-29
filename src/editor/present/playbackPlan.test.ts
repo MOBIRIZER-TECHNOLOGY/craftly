@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { pageHasAnimation } from "@/core/animation";
+import { buildTimeline } from "@/core/transition";
 import { createPage, createShape, createVideo } from "@/core/factory";
 import type { AnimDirection, ElementAnimations, Page, PageTransition } from "@/core/types";
-import { autoplayAt, isAnimating, pageProgress, planAutoplay, planTransition, reverseDirection, stripExits } from "./playbackPlan";
+import { autoplayAt, designTimeOf, isAnimating, pageProgress, planAutoplay, planTransition, reverseDirection, stripExits } from "./playbackPlan";
 
 const tr = (kind: string, duration = 0.6, direction?: AnimDirection): PageTransition => ({ kind, duration, ...(direction ? { direction } : {}) });
 const withAnim = (animation: ElementAnimations, init: Parameters<typeof createShape>[1] = {}) => createShape("rect", { x: 0, y: 0, width: 100, height: 100, animation, ...init });
@@ -16,6 +17,29 @@ describe("auto-play with a clip", () => {
     // the transition is left out, but the first page still lasts as long as its clip
     expect(planAutoplay(pages, 1, true).offset).toBe(8);
     expect(planAutoplay(pages, 0, true).timeline.total).toBe(13);
+  });
+});
+
+describe("designTimeOf", () => {
+  // pages of 2 s; a 1-second transition into the second and third: in the design they start at 0, 3 and 6 s
+  const pages = [createPage({ duration: 2 }), createPage({ duration: 2, transition: tr("dissolve", 1) }), createPage({ duration: 2, transition: tr("dissolve", 1) })];
+  const design = buildTimeline(pages);
+
+  it("is the plan's own time when the plan has the transitions", () => {
+    const plan = planAutoplay(pages, 0);
+    for (const t of [0, 1.5, 2.4, 3.2, 7.9]) expect(designTimeOf(plan, t, design)).toBeCloseTo(t);
+  });
+
+  it("puts each page where it starts in the design when reduced motion left the transitions out", () => {
+    const plan = planAutoplay(pages, 1, true);
+    expect(plan.offset).toBe(2);
+    expect(designTimeOf(plan, plan.offset, design)).toBeCloseTo(3);
+    expect(designTimeOf(plan, 0.5, design)).toBeCloseTo(0.5);
+    expect(designTimeOf(plan, 3.5, design)).toBeCloseTo(4.5);
+    expect(designTimeOf(plan, 4.25, design)).toBeCloseTo(6.25);
+    // past the end: on from the design's end
+    expect(designTimeOf(plan, 6.5, design)).toBeCloseTo(8.5);
+    expect(designTimeOf(plan, Number.POSITIVE_INFINITY, design)).toBe(Number.POSITIVE_INFINITY);
   });
 });
 

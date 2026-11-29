@@ -1,10 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getAsset } from "@/core/assets";
 import { createShape, createText, paragraphsToText, solid } from "@/core/factory";
 import type { DesignElement } from "@/core/types";
 import { buildPptxParts } from "./pptx";
 import { importPptx } from "./pptxImport";
 import { createZip } from "./zip";
+
+const stored = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("@/core/assets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/core/assets")>();
+  return {
+    ...actual,
+    // a picture named "refused" is one the upload check turns down, as it does a picture the browser cannot draw
+    addAssetFromBlob: vi.fn(async (blob: Blob, name?: string) => {
+      if (name?.includes("refused")) throw new Error("That file is not a picture.");
+      const asset = await actual.addAssetFromBlob(blob, name);
+      stored.ids.push(asset.id);
+      return asset;
+    }),
+  };
+});
 
 async function fileOf(parts: ReturnType<typeof buildPptxParts>): Promise<File> {
   return new File([await createZip(parts)], "Imported deck.pptx", { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" });
@@ -91,7 +106,8 @@ describe("PPTX import of files from other programs", () => {
       y: 20,
       width: 300,
       height: 100,
-      fontSize: 24,
+      // 24 pt is 32 design pixels (96 to the inch)
+      fontSize: 32,
       fontFamily: "Georgia",
       color: "#aabbcc",
       fontWeight: 700,
@@ -101,7 +117,7 @@ describe("PPTX import of files from other programs", () => {
     if (text.type !== "text") throw new Error("expected text");
     // centred and right-aligned paragraphs keep their alignment; justified text, which the importer does not read, has none
     expect(text.paragraphs.map((paragraph) => paragraph.align)).toEqual(["center", "right", undefined]);
-    expect(text.paragraphs[0].runs[0]).toEqual({ text: "Big", bold: true, italic: true, underline: true, color: "#aabbcc", size: 24, font: "Georgia" });
+    expect(text.paragraphs[0].runs[0]).toEqual({ text: "Big", bold: true, italic: true, underline: true, color: "#aabbcc", size: 32, font: "Georgia" });
     // a theme colour, or a value that is not six hex digits, gives a run no colour of its own
     expect(text.paragraphs[1].runs[0]).toEqual({ text: "Right" });
     expect(text.paragraphs[2].runs[0]).toEqual({ text: "Even" });
@@ -109,7 +125,8 @@ describe("PPTX import of files from other programs", () => {
 
   it("gives plain text the defaults of a text box, skips empty runs and keeps an empty paragraph as a blank line", async () => {
     const [text] = await importedElements(slide(textShape('<a:p><a:r><a:t>Plain</a:t></a:r><a:r><a:t></a:t></a:r><a:r><a:rPr b="1"/></a:r></a:p><a:p/>', "")));
-    expect(text).toMatchObject({ type: "text", fontSize: 18, fontFamily: "Arial", color: "#000000", fontWeight: 400, italic: false, underline: false });
+    // PowerPoint's 18 pt
+    expect(text).toMatchObject({ type: "text", fontSize: 24, fontFamily: "Arial", color: "#000000", fontWeight: 400, italic: false, underline: false });
     if (text.type !== "text") throw new Error("expected text");
     expect(text.paragraphs).toEqual([{ runs: [{ text: "Plain" }] }, { runs: [{ text: "" }] }]);
     expect(textOf(text)).toBe("Plain\n");
@@ -229,5 +246,67 @@ describe("PPTX import of files from other programs", () => {
   it("refuses a presentation whose XML cannot be read", async () => {
     await expect(importPptx(await deck({ "ppt/presentation.xml": "<p:presentation>" }))).rejects.toThrow(/unreadable XML/);
     await expect(importPptx(await deck({ "ppt/slides/slide1.xml": `${HEAD}<p:sld ${NS}><unclosed></p:sld>` }))).rejects.toThrow(/unreadable XML/);
+  });
+});
+
+describe("PPTX import of pictures Craftly cannot take", () => {
+  const picture = (id: string) => `<p:pic><p:nvPicPr><p:cNvPr id="3" name="Picture"/></p:nvPicPr><p:blipFill><a:blip r:embed="${id}"/></p:blipFill></p:pic>`;
+  const relationship = (id: string, target: string) => `<Relationship Id="${id}" Target="../media/${target}"/>`;
+  const SVG_MARKUP = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+
+  it("labels GIF, SVG and JPEG pictures by their kind, and leaves out and counts EMF, WMF and TIFF ones", async () => {
+    const report = { pictures: 0 };
+    const design = await importPptx(
+      await deck({
+        "ppt/slides/slide1.xml": slide(["rGif", "rSvg", "rJpeg", "rEmf", "rWmf", "rTiff"].map(picture).join("")),
+        "ppt/slides/_rels/slide1.xml.rels": rels(
+          relationship("rGif", "a.gif"),
+          relationship("rSvg", "b.svg"),
+          relationship("rJpeg", "c.JPEG"),
+          relationship("rEmf", "d.emf"),
+          relationship("rWmf", "e.wmf"),
+          relationship("rTiff", "f.tiff"),
+        ),
+        "ppt/media/a.gif": new Uint8Array([0x47, 0x49, 0x46]),
+        "ppt/media/b.svg": SVG_MARKUP,
+        "ppt/media/c.JPEG": new Uint8Array([0xff, 0xd8, 0xff]),
+        "ppt/media/d.emf": new Uint8Array([1, 0, 0, 0]),
+        "ppt/media/e.wmf": new Uint8Array([0xd7, 0xcd]),
+        "ppt/media/f.tiff": new Uint8Array([0x49, 0x49]),
+      }),
+      report,
+    );
+    const images = design.pages[0].elements;
+    const types = await Promise.all(images.map(async (el) => (el.type === "image" ? (await getAsset(el.src!.replace(/^asset:/, "")))?.mime : null)));
+    expect(types).toEqual(["image/gif", "image/svg+xml", "image/jpeg"]);
+    expect(report.pictures).toBe(3);
+  });
+
+  it("leaves out a picture the upload check refuses and imports the rest", async () => {
+    const report = { pictures: 0 };
+    const design = await importPptx(
+      await deck({
+        "ppt/slides/slide1.xml": slide(picture("rBad") + picture("rGood") + textShape(run("Still here"))),
+        "ppt/slides/_rels/slide1.xml.rels": rels(relationship("rBad", "refused.png"), relationship("rGood", "good.png")),
+        "ppt/media/refused.png": new Uint8Array([0x89, 0x50]),
+        "ppt/media/good.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      }),
+      report,
+    );
+    expect(design.pages[0].elements.map(textOf)).toEqual(["image", "Still here"]);
+    expect(report.pictures).toBe(1);
+  });
+
+  it("takes out the pictures it stored when the presentation then cannot be read", async () => {
+    stored.ids.length = 0;
+    const file = await deck({
+      "ppt/slides/slide1.xml": slide(picture("rGood")),
+      "ppt/slides/_rels/slide1.xml.rels": rels(relationship("rGood", "good.png")),
+      "ppt/media/good.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      "ppt/slides/slide2.xml": `${HEAD}<p:sld ${NS}><unclosed></p:sld>`,
+    });
+    await expect(importPptx(file)).rejects.toThrow(/unreadable XML/);
+    expect(stored.ids).toHaveLength(1);
+    expect(await getAsset(stored.ids[0])).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ import { drawTransition, PlaybackRenderer } from "@/render/playback";
 import { preparePage, renderPage, renderPageToCanvas } from "@/render/renderPage";
 import { playSoundsAt, stopSounds } from "@/render/soundTracks";
 import { pauseVideos } from "@/render/videos";
-import { autoplayAt, isAnimating, pageProgress, planAutoplay, planTransition, stripExits, type AutoplayPlan, type PlannedTransition } from "./playbackPlan";
+import { autoplayAt, designTimeOf, isAnimating, pageProgress, planAutoplay, planTransition, stripExits, type AutoplayPlan, type PlannedTransition } from "./playbackPlan";
 
 const MAX_CANVAS_PX = 3840;
 /** the quick fade-in that softens a cut */
@@ -279,8 +279,14 @@ export class PresentPlayer {
   /** The sounds' clock, in seconds of the design, now. */
   private soundTime(now: number): number {
     const mode = this.mode;
-    if (mode?.kind === "auto") return mode.plan.offset + (now - mode.startedAt) / 1000;
+    if (mode?.kind === "auto") return this.autoSoundTime(mode, now);
     return this.soundFrom + (now - this.soundAt) / 1000;
+  }
+
+  /** Where auto-play has got to at `now`, in seconds of the design (with reduced motion its plan has no transitions; the design does). */
+  private autoSoundTime(mode: Auto, now: number): number {
+    const t = mode.plan.offset + (now - mode.startedAt) / 1000;
+    return this.design ? designTimeOf(mode.plan, t, buildTimeline(this.design.pages)) : t;
   }
 
   /** Puts the sounds' clock at `time` seconds of the design and keeps the sounds following it, while the design has any. */
@@ -547,6 +553,8 @@ export class PresentPlayer {
     const pages = this.design!.pages;
     this.fit();
     const [a, b] = this.sources();
+    // a transition is silent, as in the editor's playback and the export: the clip of the page being left stops now
+    pauseVideos();
     this.paintRest(a, pages[from]);
     this.paintFirst(b, pages[to]);
     this.mode = { kind: "transition", from, to, plan, startedAt: performance.now() };
@@ -592,7 +600,7 @@ export class PresentPlayer {
     const mode = this.mode;
     if (mode?.kind === "auto") {
       // the sounds go on from where auto-play had got to
-      this.startSounds(mode.plan.offset + (performance.now() - mode.startedAt) / 1000);
+      this.startSounds(this.autoSoundTime(mode, performance.now()));
       this.hold(performance.now() - this.autoTime * 1000);
       this.host.onAutoplay(false);
     } else if (mode?.kind === "frozen") {
@@ -653,9 +661,12 @@ export class PresentPlayer {
     if (this.prepared !== key || !this.scratch[0] || !this.scratch[1]) {
       this.fit();
       // the old page is frozen at its last moment (exits done), the new one at its first
+      // and both at rest, their clips on a still frame and silent (as playback.ts renderAt and the export have them): the clip
+      // of the page being left stops, and the new page's clip starts once its page does, not during the transition
       const [a, b] = this.sources();
-      this.renderer!.renderPageAt(a.getContext("2d")!, pages[frame.from], pageDuration(pages[frame.from]));
-      this.renderer!.renderPageAt(b.getContext("2d")!, pages[frame.to], 0);
+      pauseVideos();
+      this.renderer!.renderPageAt(a.getContext("2d")!, pages[frame.from], pageDuration(pages[frame.from]), { still: true });
+      this.renderer!.renderPageAt(b.getContext("2d")!, pages[frame.to], 0, { still: true });
       this.prepared = key;
     }
     const tr = pages[frame.to].transition;
@@ -734,7 +745,8 @@ export class PresentPlayer {
   private paintFirst(target: HTMLCanvasElement, page: Page): boolean {
     const held = stripExits(page);
     if (this.reduced || !pageHasAnimation(held)) return this.paintRest(target, page);
-    return this.renderer!.renderPageAt(target.getContext("2d")!, held, 0);
+    // still: it is the first frame a transition blends in; the clip (and its sound) starts when the page does
+    return this.renderer!.renderPageAt(target.getContext("2d")!, held, 0, { still: true });
   }
 
   /* ------------------------------------------------------------------ */

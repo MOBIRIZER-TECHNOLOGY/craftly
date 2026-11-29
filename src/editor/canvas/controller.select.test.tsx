@@ -582,6 +582,28 @@ describe("double click", () => {
     expect(sel()).toEqual(["deep"]);
   });
 
+  it("after leaving the text of a group inside a group, pressing that text picks the text, not the outer group", async () => {
+    const inner = createGroup([createText({ id: "deep", text: "Deep", x: 5, y: 5, width: 200, fontSize: 30 })], { id: "inner", x: 10, y: 10, width: 220, height: 60 });
+    const outer = createGroup([inner, createShape("rect", { id: "bar", x: 10, y: 120, width: 200, height: 20 })], { id: "outer", x: 100, y: 400, width: 240, height: 150 });
+    const rig = await mountWorkspace(canvasDesign([outer]));
+    rig.dblclick(150, 430);
+    rig.dblclick(150, 430);
+    expect(useEditor.getState().focusGroupId).toBe("inner");
+    act(() => useEditor.setState({ editingTextId: null }));
+    rig.down(150, 430);
+    expect(sel()).toEqual(["deep"]);
+    rig.move(170, 440);
+    rig.up(170, 440);
+    const moved = useEditor.getState().design!.pages[0].elements[0] as typeof outer;
+    expect(moved.id).toBe("outer");
+    const deep = (moved.children[0] as typeof inner).children[0];
+    expect(useEditor.getState().focusGroupId).toBe("inner");
+    // the text moved inside its group, and the groups were fitted to it (the outer one did not move as a whole)
+    expect(deep.x).toBeCloseTo(0);
+    expect(moved.x + moved.children[1].x).toBeCloseTo(100 + 10);
+    expect(moved.x + (moved.children[0] as typeof inner).x + deep.x).toBeCloseTo(100 + 10 + 5 + 20);
+  });
+
   it("does nothing on a non-text element inside a group", async () => {
     const rig = await mountWorkspace(canvasDesign([grouped()]));
     rig.dblclick(150, 590);

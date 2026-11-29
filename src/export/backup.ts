@@ -23,6 +23,7 @@ import {
   countsOf,
   designAction,
   designEntryName,
+  keepsOwnId,
   foldersToRestore,
   fontEntryName,
   mergeBrandKit,
@@ -30,6 +31,7 @@ import {
   parseManifest,
   planRestore,
   previewEntryName,
+  restoredCopyKey,
   restoredCopyTitle,
   uploadEntryName,
   versionEntryName,
@@ -242,7 +244,14 @@ export async function createBackup(options: CreateBackupOptions = {}): Promise<C
       if (!record) continue;
       const file = versionEntryName(designId, index);
       files.push({ name: file, data: json({ ...record, design: portableDesign(record.design) }), modified: now });
-      manifestVersions.push({ id: record.id, designId: record.designId, createdAt: record.createdAt, ...(record.label !== undefined ? { label: record.label } : {}), file });
+      manifestVersions.push({
+        id: record.id,
+        designId: record.designId,
+        createdAt: record.createdAt,
+        ...(record.label !== undefined ? { label: record.label } : {}),
+        ...(record.name !== undefined ? { name: record.name } : {}),
+        file,
+      });
     }
   }
 
@@ -296,23 +305,43 @@ async function openBackup(file: Blob, signal?: AbortSignal): Promise<OpenedBacku
   }
 }
 
+/** The copies restores made, by `restoredCopyKey` of the backed up design: the id of the copy. */
+const RESTORED_COPIES_KEY = "restoredCopies";
+
+const readRestoredCopies = async (): Promise<Record<string, string>> => {
+  const raw = await metaGet<unknown>(RESTORED_COPIES_KEY, {});
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, string>) : {};
+};
+
 async function readLocal(): Promise<LocalLibrary> {
-  const [designs, folders, uploads, versions, brandKit, fonts] = await Promise.all([
+  const [designs, folders, uploads, versions, brandKit, fonts, copies] = await Promise.all([
     listDesigns(),
     listFolders(),
     dbGetAllKeys("assets"),
     dbGetAllKeys("versions"),
     getStoredBrandKit(),
     customFontIds(),
+    readRestoredCopies(),
   ]);
+  const here = new Map(designs.map((d) => [d.id, d.updatedAt]));
   return {
-    designs: new Map(designs.map((d) => [d.id, d.updatedAt])),
+    designs: here,
     folders: new Set(folders.map((f) => f.id)),
     uploads: new Set(uploads),
     versions: new Set(versions),
     brandKit,
     fonts: new Set(fonts),
+    // a copy that was deleted for good is no longer one: the next restore makes it again
+    copied: new Set(Object.keys(copies).filter((key) => here.has(copies[key]))),
   };
+}
+
+/** Remembers the copies a restore made (once they are written), forgetting those that are no longer in the library. */
+async function rememberRestoredCopies(made: Record<string, string>): Promise<void> {
+  if (!Object.keys(made).length) return;
+  const here = new Set((await listDesigns()).map((d) => d.id));
+  const all = { ...(await readRestoredCopies()), ...made };
+  await metaSet(RESTORED_COPIES_KEY, Object.fromEntries(Object.entries(all).filter(([, id]) => here.has(id))));
 }
 
 export interface BackupInspection {
@@ -408,6 +437,7 @@ export async function restoreBackup(file: Blob, options: RestoreOptions = {}): P
   const designs = batcher<{ design: Design; thumbnail?: string }>((batch) => restoreRecords({ designs: batch }), { items: BATCH_DESIGNS });
   const versions = batcher<VersionRecord>((batch) => restoreRecords({ versions: batch }), { items: BATCH_DESIGNS });
   const ownId = new Set<string>(); // designs that are here under their own id once this is done
+  const copiesMade: Record<string, string> = {}; // restoredCopyKey of a backed up design -> the id of the copy made of it
   const stopIfCancelled = () => {
     if (signal?.aborted) throw new BackupError("cancelled");
   };
@@ -494,9 +524,9 @@ export async function restoreBackup(file: Blob, options: RestoreOptions = {}): P
 
     /* ---- designs ---- */
     for (const entry of manifest.designs) {
-      const action = designAction(local.designs, entry);
+      const action = designAction(local.designs, entry, local.copied);
       if (action === "same") {
-        ownId.add(entry.id);
+        if (keepsOwnId(local.designs, entry)) ownId.add(entry.id);
         continue;
       }
       stopIfCancelled();
@@ -514,12 +544,15 @@ export async function restoreBackup(file: Blob, options: RestoreOptions = {}): P
         ownId.add(entry.id);
         result.designs.added++;
       } else result.designs.copied++;
+      const id = action === "add" ? entry.id : uid("d");
+      if (action === "copy") copiesMade[restoredCopyKey(entry)] = id;
       await designs.add({
-        design: action === "add" ? { ...design, id: entry.id, folderId } : { ...design, id: uid("d"), title: restoredCopyTitle(design.title), folderId },
+        design: action === "add" ? { ...design, id, folderId } : { ...design, id, title: restoredCopyTitle(design.title), folderId },
         thumbnail,
       });
     }
     await designs.flush();
+    await rememberRestoredCopies(copiesMade);
 
     /* ---- saved versions of the designs that came back under their own id ---- */
     for (const entry of manifest.versions) {
@@ -543,6 +576,7 @@ export async function restoreBackup(file: Blob, options: RestoreOptions = {}): P
         designId: entry.designId,
         createdAt: entry.createdAt,
         ...(entry.label !== undefined ? { label: entry.label } : {}),
+        ...(entry.name !== undefined ? { name: entry.name } : {}),
         design: { ...design, id: entry.designId },
       });
     }
@@ -556,6 +590,7 @@ export async function restoreBackup(file: Blob, options: RestoreOptions = {}): P
     if (error instanceof BackupError && error.code === "cancelled") {
       await assets.flush();
       await designs.flush();
+      await rememberRestoredCopies(copiesMade);
       await versions.flush();
     }
     throw error;

@@ -364,16 +364,20 @@ let shotN = 0;
   });
 
   /* ---------------- 6. dates and numbers ---------------- */
-  await step("dates in Hindi: a version saved now shows its date as hi-IN writes it (File > Version history)", async () => {
+  await step("dates in Hindi: a version named now shows its date as hi-IN writes it (File > Version history)", async () => {
     await fileButton(page, hi).click();
     await page.getByRole("menuitem", { name: hi.editorChrome.fileMenu.versions }).click();
     const dlg = page.getByRole("dialog", { name: hi.editorChrome.versions.title });
     await dlg.waitFor({ timeout: 15000 });
     const t0 = Date.now();
-    await dlg.getByRole("button", { name: hi.editorChrome.versions.saveNow }).click();
-    const when = dlg.locator(".cf-versions__when").first();
-    await when.waitFor({ timeout: 15000 });
-    const shown = (await when.innerText()).trim();
+    await dlg.getByRole("button", { name: hi.editorChrome.versions.nameNew }).click();
+    await dlg.getByLabel(hi.editorChrome.versions.nameLabel).fill("पहला ड्राफ़्ट");
+    await page.keyboard.press("Enter");
+    const named = dlg.locator(".cf-versions__item.is-named .cf-versions__meta").first();
+    await named.waitFor({ timeout: 15000 });
+    // a named version reads "<date> · आप - अभी-अभी"
+    const meta = (await named.innerText()).trim();
+    const shown = meta.split(" · ")[0];
     const t1 = Date.now();
     const expected = await page.evaluate(
       ([a, b]) => {
@@ -382,15 +386,14 @@ let shotN = 0;
       },
       [t0, t1],
     );
-    const meta = (await dlg.locator(".cf-versions__meta").first().innerText()).trim();
     await shot("versions-date-hi", page);
     await page.keyboard.press("Escape");
     await wait(page, 300);
     if (!expected.hi.includes(shown))
       throw new Error(`the date reads ${JSON.stringify(shown)}; hi-IN writes ${JSON.stringify(expected.hi[1])} (en-US: ${JSON.stringify(expected.en)})`);
     if (shown === expected.en) throw new Error("the date is written as en-US writes it");
-    const label = await page.evaluate(async () => (await import("/src/i18n/hi/index.ts")).hi.editorChrome.versions.label("Saved by you"));
-    if (!meta.startsWith(label)) throw new Error(`the version's label reads ${JSON.stringify(meta)}, not ${JSON.stringify(label)}`);
+    const you = hi.editorChrome.versions.byYou;
+    if (!meta.includes(`${you} - `)) throw new Error(`the version's maker reads ${JSON.stringify(meta)}, not ${JSON.stringify(you)}`);
     return `"${shown}" (en-US would be "${expected.en}"), "${meta}"`;
   });
 

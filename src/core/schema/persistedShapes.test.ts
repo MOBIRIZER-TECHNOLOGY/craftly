@@ -223,13 +223,16 @@ const AUDIO = [
 /** How many pages after its own a clip runs on under (2026-11-27): optional, absent means its own page only (clipRunsOn in src/core/carriedClips.ts). */
 const CLIP_RUNS_ON = ["$.pages[].elements[].runsOn: number"];
 
+/** A version's name and where it is shared (2026-11-29): optional, absent means a version without a name, kept on this device only. */
+const NAMED_VERSION = ["$.name: string", "$.share.id: string", "$.share.sent: boolean", "$.share: object"];
+
 const ADDED: Record<string, string[]> = {
   // in the order the shapes are listed: by path
   design: [...CLIP_RUNS_ON],
   summary: [...REVISION, ...SPACE],
   folder: SPACE,
   brandKit: [],
-  version: [],
+  version: NAMED_VERSION,
   upload: SPACE,
 };
 const DROPPED: Record<string, string[]> = { design: [], summary: [], folder: [], brandKit: [], version: [], upload: [] };

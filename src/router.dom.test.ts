@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { designPath, navigate, parseRoute, useRoute } from "./router";
 
 // whether the design's saves are done, and what the person answers when asked to leave without them
-const leaving = vi.hoisted(() => ({ saves: "saved" as string, answer: true, asked: 0 }));
+const leaving = vi.hoisted(() => ({ saves: "saved" as string, answer: true, asked: 0, hold: null as Promise<boolean> | null }));
 vi.mock("./settleSaves", () => ({ settleSaves: async () => leaving.saves }));
 vi.mock("@/ui", () => ({
   confirm: async () => {
     leaving.asked++;
-    return leaving.answer;
+    return leaving.hold ?? leaving.answer;
   },
 }));
 
@@ -134,6 +134,32 @@ describe("useRoute", () => {
       await waitFor(() => expect(window.location.hash).toBe("#/"));
     } finally {
       leaving.saves = "saved";
+      unmount();
+    }
+  });
+
+  it("asks once while the question is open: another Back meanwhile is put back, and the answer then counts", async () => {
+    window.location.hash = "#/";
+    window.location.hash = "#/design/d_3";
+    const { result, unmount } = renderHook(() => useRoute());
+    let answer: (leave: boolean) => void = () => undefined;
+    try {
+      leaving.saves = "failed";
+      leaving.asked = 0;
+      leaving.hold = new Promise<boolean>((resolve) => (answer = resolve));
+      window.history.back();
+      await waitFor(() => expect(leaving.asked).toBe(1));
+      await settle();
+      window.location.hash = "#/projects";
+      await settle();
+      expect(leaving.asked).toBe(1);
+      expect(window.location.hash).toBe("#/design/d_3");
+      answer(true);
+      await waitFor(() => expect(result.current).toEqual({ name: "home" }));
+      expect(window.location.hash).toBe("#/");
+    } finally {
+      leaving.saves = "saved";
+      leaving.hold = null;
       unmount();
     }
   });

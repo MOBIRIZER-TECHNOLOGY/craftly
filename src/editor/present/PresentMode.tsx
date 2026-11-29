@@ -137,10 +137,14 @@ export function PresentMode() {
     else go(indexRef.current - 1);
   }, [go, indexRef]);
   const toggleAutoplay = useCallback(() => playerRef.current?.toggleAutoplay(), []);
+  // made up front so it holds the current page's state before the window opens, and shows it the moment it does
   const presenterWindow = useRef<PresenterWindow | null>(null);
+  presenterWindow.current ??= new PresenterWindow();
   const openPresenterWindow = useCallback(() => {
-    presenterWindow.current ??= new PresenterWindow();
-    presenterWindow.current.open((command) => (command === "next" ? next() : prev()));
+    presenterWindow.current?.open((command) => {
+      if (command === "next") next();
+      else if (command === "previous") prev();
+    });
   }, [next, prev]);
   useEffect(() => () => presenterWindow.current?.close(), []);
 

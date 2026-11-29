@@ -151,8 +151,231 @@
   text-align: center;
 }
 
+.cf-versions.is-comparing {
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr);
+}
+
+.cf-versions__when {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-versions__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-versions__tag {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--c-primary);
+}
+
+.cf-versions__where {
+  display: inline-flex;
+  flex: none;
+  color: var(--c-ink-3);
+}
+
+.cf-versions__where svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cf-versions__where.is-waiting {
+  color: var(--c-warning-ink);
+}
+
+.cf-versions__note {
+  margin: 0;
+  color: var(--c-ink-3);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.cf-versions__note.is-warning {
+  color: var(--c-warning-ink);
+}
+
+.cf-versions__name-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cf-versions__name-actions,
+.cf-versions__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.cf-versions__actions {
+  justify-content: center;
+}
+
+.cf-versions__strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ---- comparing ---- */
+
+.cf-versions__compare-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--c-ink);
+}
+
+.cf-versions__pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.cf-versions__pickers label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--c-ink-3);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+.cf-versions__compare {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cf-versions__summary {
+  margin: 0;
+  color: var(--c-ink);
+  font-weight: var(--fw-semibold);
+}
+
+.cf-versions__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  color: var(--c-ink-3);
+  font-size: var(--fs-sm);
+  list-style: none;
+}
+
+.cf-versions__legend li::before {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 5px;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  vertical-align: -1px;
+  content: "";
+}
+
+.cf-versions__legend .is-added::before,
+.cf-versions__mark.is-added {
+  color: var(--c-success-ink);
+}
+
+.cf-versions__legend .is-removed::before,
+.cf-versions__mark.is-removed {
+  color: var(--c-danger-ink);
+}
+
+.cf-versions__legend .is-changed::before,
+.cf-versions__mark.is-changed {
+  color: var(--c-warning-ink);
+}
+
+.cf-versions__pages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(52vh, 460px);
+  margin: 0 -6px;
+  padding: 0 6px;
+  overflow: auto;
+  list-style: none;
+}
+
+.cf-versions__page {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--r-sm);
+  background: var(--c-bg);
+}
+
+.cf-versions__page.is-same {
+  opacity: 0.7;
+}
+
+.cf-versions__page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: var(--fs-sm);
+}
+
+.cf-versions__page-head span {
+  color: var(--c-ink-3);
+}
+
+.cf-versions__sides {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.cf-versions__marked {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+}
+
+.cf-versions__mark {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  pointer-events: none;
+}
+
+.cf-versions__blank {
+  align-self: stretch;
+  min-height: 60px;
+  border: 1.5px dashed var(--c-line);
+  border-radius: var(--r-xs);
+}
+
 @media (max-width: 720px) {
-  .cf-versions {
+  .cf-versions,
+  .cf-versions.is-comparing {
     grid-template-columns: minmax(0, 1fr);
   }
 }

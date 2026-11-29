@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createShape, createText } from "@/core/factory";
 import type { PageTransition } from "@/core/types";
+import { safeLinkUrl } from "./links";
 import { EMU_PER_PX, MAX_SLIDE_EMU, MIN_SLIDE_EMU, buildPptxParts, slideSize, xmlText, type PptxInput, type PptxSlide } from "./pptx";
 
 const jpeg = (byte: number): PptxSlide => ({ image: new Uint8Array([0xff, 0xd8, byte]), type: "image/jpeg" });
@@ -220,5 +222,30 @@ describe("buildPptxParts", () => {
       expect(slide).toContain(`</p:cSld>${expected}<p:clrMapOvr>`);
     });
     expect(open().get("ppt/slides/slide1.xml")).not.toContain("<p:transition");
+  });
+});
+
+describe("buildPptxParts with editable objects", () => {
+  it("escapes the address of a link in the slide's relationships", () => {
+    const shape = createShape("rect", { link: 'https://shop.example.com/?a=1&b=2&c="x"' });
+    const rels = open({ slides: [{ ...jpeg(1), objects: [shape] }] }).get("ppt/slides/_rels/slide1.xml.rels");
+    expect(wellFormed(rels)).toBe(true);
+    const target = /Id="rId100" Type="[^"]+\/hyperlink" Target="([^"]+)" TargetMode="External"/.exec(rels)?.[1];
+    expect(target).toBe(xmlText(safeLinkUrl(shape.link)!));
+    expect(target).toContain("a=1&amp;b=2");
+    expect(target).not.toMatch(/"/);
+  });
+
+  it("places and sizes objects on a page scaled to fit PowerPoint with the slide", () => {
+    // 7680 by 4320 is 80 by 45 inches, larger than PowerPoint's 56: the slide is scaled to 56 by 31.5
+    const text = createText({ x: 3840, y: 2160, width: 3840, height: 2160, fontSize: 96, text: "Half" });
+    const { get } = open({ width: 7680, height: 4320, slides: [{ ...jpeg(1), objects: [text] }] });
+    const { cx, cy } = slideSize(7680, 4320);
+    expect(cx).toBe(MAX_SLIDE_EMU);
+    const slide = get("ppt/slides/slide1.xml");
+    // the text fills the bottom right quarter of the slide, as it does of the page
+    expect(slide).toContain(`<a:off x="${cx / 2}" y="${cy / 2}"/><a:ext cx="${cx / 2}" cy="${cy / 2}"/>`);
+    // and its type is scaled alike: 96 px is 72 pt, at 56/80 of the size
+    expect(slide).toContain(`sz="${Math.round(7200 * (cx / (7680 * EMU_PER_PX)))}"`);
   });
 });

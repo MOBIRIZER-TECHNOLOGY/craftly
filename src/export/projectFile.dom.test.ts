@@ -5,7 +5,8 @@ import { createDesign, createGroup, createImage, createPage, createShape } from 
 import { getDesign, listDesigns } from "@/core/library";
 import type { Asset, Design, GroupElement, ImageElement, ImageFill, ShapeElement } from "@/core/types";
 import { wipeDatabase } from "@/test/logicDb";
-import { exportProjectFile, importProjectFile, NOT_A_PROJECT_MESSAGE, PROJECT_FILE_EXTENSION, projectFileName, ProjectFileError } from "./projectFile";
+import { m } from "@/i18n";
+import { dataUrlParts, exportProjectFile, importProjectFile, NOT_A_PROJECT_MESSAGE, PROJECT_FILE_EXTENSION, projectFileName, ProjectFileError } from "./projectFile";
 import { buildProjectFile, serializeProjectFile, type ProjectAsset } from "./projectFormat";
 
 const held = vi.hoisted(() => ({ assets: new Map<string, import("@/core/types").Asset>() }));
@@ -133,6 +134,50 @@ describe("exporting a project file", () => {
   it("stops with an error rather than write a file that silently lacks a picture", async () => {
     held.assets.set("logo", { ...hold("logo", "image/png", "x"), blob: {} as Blob });
     await expect(exportProjectFile(poster())).rejects.toThrow();
+  });
+});
+
+describe("a project file built in pieces", () => {
+  it("is the very JSON the whole file as one string would be", async () => {
+    holdPictures();
+    const design = poster();
+    const text = await (await exportProjectFile(design)).text();
+    const assets = Object.fromEntries(
+      ["bg", "logo", "photo"].map((id) => {
+        const { name, mime, width, height } = held.assets.get(id)!;
+        return [id, { name, mime, width, height, dataUrl: dataUrl(mime, id === "bg" ? SVG : id === "logo" ? "PNGDATA" : "JPEGDATA") }];
+      }),
+    );
+    const exportedAt = JSON.parse(text).exportedAt as string;
+    expect(text).toBe(serializeProjectFile(buildProjectFile(design, assets, new Date(exportedAt))));
+  });
+
+  it("encodes a clip a few bytes at a time into the data URL FileReader would write", async () => {
+    const bytes = new Uint8Array(1000).map((_, i) => (i * 7) % 256);
+    const blob = new Blob([bytes], { type: "video/mp4" });
+    const parts = await dataUrlParts(blob, 3 * 50);
+    expect(parts.length).toBe(1 + Math.ceil(1000 / 150));
+    const expected = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsDataURL(blob);
+    });
+    expect(parts.join("")).toBe(expected);
+    expect(await dataUrlParts(new Blob([]))).toEqual(["data:application/octet-stream;base64,"]);
+  });
+
+  it("says the design is too large for one file when the browser cannot hold it", async () => {
+    holdPictures();
+    const logo = held.assets.get("logo")!;
+    const tooBig = { size: 10, type: "image/png", slice: () => ({ arrayBuffer: () => Promise.reject(new RangeError("Invalid string length")) }) } as unknown as Blob;
+    held.assets.set("logo", { ...logo, blob: tooBig });
+    await expect(exportProjectFile(poster())).rejects.toMatchObject({ name: "ExportError", code: "too-large", message: m.exporting.project.tooLarge });
+  });
+
+  it("is read back by the importer", async () => {
+    holdPictures();
+    const imported = await importProjectFile(new File([await exportProjectFile(poster())], "Poster.craftly"));
+    expect(imported.title).toBe("Poster");
   });
 });
 

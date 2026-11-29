@@ -13,6 +13,8 @@
  *   `DELETE` leaves a tombstone: the design is gone from the space, the feed says so, and its revisions are kept for 90 days, in
  *   which an editor can restore one; after that it is purged.
  *   The last 10 revisions before the current one are kept and can be restored (which makes a new revision).
+ *   A version that a person names is kept apart from the revisions (`PUT …/versions/:v`, at most 50 to a design), until it is
+ *   deleted or the design is purged: a browser lists them, opens one, and restores it by editing the design as it would.
  *
  * Everything that changes a manifest runs in the queue of its space, one at a time; bodies are read and checked before, so a
  * slow upload holds up nobody. Every revision is a file of its own and the manifest is written after it (storage.ts).
@@ -25,7 +27,7 @@ import { migrateDesign } from "@/core/schema/design";
 import { ASSET_ID, ASSET_LIMIT, MEDIA_TYPE, checkAsset, pictureProblem, readBody, reply } from "../http";
 import { badRequest, BodyTooBig, exactly, notFound, readJson, refuse, TOMBSTONE_MS, type Ctx } from "./context";
 import { can, type Action, type TeamRole } from "./roles";
-import { SERVER_ID, type DesignEntry, type Manifest, type StoredDesign, type UserRecord } from "./storage";
+import { SERVER_ID, type DesignEntry, type NamedEntry, type Manifest, type StoredDesign, type UserRecord } from "./storage";
 
 /** The ids the app makes for designs and folders: what `isSafeId` (src/export/backupFormat.ts) allows. */
 const SAFE_ID = /^[A-Za-z0-9_:-]{1,128}$/;
@@ -33,6 +35,9 @@ const THUMBNAIL = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/]*={0,2})$/;
 const MAX_THUMBNAIL = 256 * 1024;
 const MAX_TITLE = 200;
 const KEPT_VERSIONS = 10;
+/** named versions to a design, and the characters of a name */
+export const MAX_NAMED = 50;
+export const MAX_VERSION_NAME = 100;
 const FEED_PAGE = 500;
 const MAX_MISSING_ASK = 1000;
 const SMALL_BODY = 16 * 1024;
@@ -83,7 +88,7 @@ const readId = (raw: string, pattern: RegExp, what: string) => {
 
 /* ---------------- what a space holds ---------------- */
 
-const designBytes = (entry: DesignEntry) => entry.bytes + entry.versions.reduce((sum, v) => sum + v.bytes, 0);
+const designBytes = (entry: DesignEntry) => entry.bytes + entry.versions.reduce((sum, v) => sum + v.bytes, 0) + (entry.named ?? []).reduce((sum, v) => sum + v.bytes, 0);
 
 /** Everything a space takes: its designs with their kept revisions (tombstones too, until they are purged), its uploads, and its clips and sounds. */
 export function spaceBytes(m: Manifest): number {
@@ -192,7 +197,8 @@ async function writeRevision(
   const bytes = Buffer.byteLength(text);
   const versions = entry ? [...entry.versions, { rev: entry.rev, bytes: entry.bytes, at: entry.updatedAt }] : [];
   const dropped = versions.splice(0, Math.max(0, versions.length - KEPT_VERSIONS));
-  const held = spaceBytes(m) - (entry ? designBytes(entry) : 0);
+  // what the space holds without this design's file and revisions (its named versions stay)
+  const held = spaceBytes(m) - (entry ? entry.bytes + entry.versions.reduce((sum, v) => sum + v.bytes, 0) : 0);
   if (held + bytes + versions.reduce((sum, v) => sum + v.bytes, 0) > ctx.o.spaceQuotaBytes) throw quota();
   await ctx.storage.saveVersion(space, id, rev, text);
   m.seq++;
@@ -231,31 +237,35 @@ export async function putDesign(ctx: Ctx, req: IncomingMessage, res: ServerRespo
   const { design, json } = readDesign(ctx, body.design, id);
   const content = { thumbnail: readThumbnail(body.thumbnail), json };
 
-  const answer = await change<{ status: number; rev: number; dropped: { rev: number }[] }>(ctx, space, asker, async (m) => {
+  const answer = await change<{ status: number; rev: number; folderId: string | null; dropped: { rev: number }[] }>(ctx, space, asker, async (m) => {
     notLive(ctx, space, id);
     const entry = designIn(m, id);
     if (entry?.deletedAt !== undefined) throw refuse(409, "deleted", "this design was deleted; it can be restored or sent as a new design", { rev: entry.rev });
     if (baseRev === null) {
       if (entry) {
         // a retry of the write that made it: the same content is the same design
-        if (await sameContent(ctx, space, id, entry.rev, json)) return { value: { status: 200, rev: entry.rev, dropped: [] }, changed: false };
+        if (await sameContent(ctx, space, id, entry.rev, json)) return { value: { status: 200, rev: entry.rev, folderId: entry.folderId, dropped: [] }, changed: false };
         throw refuse(409, "exists", "there is another design under this id", { rev: entry.rev });
       }
       if (liveDesigns(m) >= ctx.o.maxDesignsPerSpace) throw quota();
-      const { rev } = await writeRevision(ctx, space, m, id, undefined, content, { ...detailsOf(m, design), metaSeq: m.seq + 1 });
-      return { value: { status: 201, rev, dropped: [] }, changed: true };
+      const details = detailsOf(m, design);
+      const { rev } = await writeRevision(ctx, space, m, id, undefined, content, { ...details, metaSeq: m.seq + 1 });
+      return { value: { status: 201, rev, folderId: details.folderId, dropped: [] }, changed: true };
     }
     if (!entry) throw refuse(404, "not-found", "there is no such design to change");
     if (baseRev !== entry.rev) {
       // a retry of the write that made the current revision
-      if (baseRev === entry.rev - 1 && (await sameContent(ctx, space, id, entry.rev, json))) return { value: { status: 200, rev: entry.rev, dropped: [] }, changed: false };
+      if (baseRev === entry.rev - 1 && (await sameContent(ctx, space, id, entry.rev, json)))
+        return { value: { status: 200, rev: entry.rev, folderId: entry.folderId, dropped: [] }, changed: false };
       throw refuse(409, "conflict", "the design was changed since", { rev: entry.rev });
     }
     const { rev, dropped } = await writeRevision(ctx, space, m, id, entry, content, entry);
-    return { value: { status: 200, rev, dropped }, changed: true };
+    return { value: { status: 200, rev, folderId: entry.folderId, dropped }, changed: true };
   });
   if (answer.dropped.length) await ctx.serial(`space:${space}`, () => dropVersions(ctx, space, id, answer.dropped));
-  reply(res, answer.status, { rev: answer.rev });
+  // the folder the design is kept in: none for a new design whose folder the space has not got (its device then knows the folder
+  // it sent is not the server's, and does not take the feed's "none" for a change made elsewhere)
+  reply(res, answer.status, { rev: answer.rev, folderId: answer.folderId });
 }
 
 /** The design with the details the manifest keeps for it, which win over what its content says. */
@@ -427,7 +437,100 @@ export async function listVersions(ctx: Ctx, req: IncomingMessage, res: ServerRe
   const entry = designIn(await ctx.storage.loadManifest(space), id);
   if (!entry) throw notFound("no such design");
   const versions = [{ rev: entry.rev, bytes: entry.bytes, at: entry.updatedAt }, ...[...entry.versions].reverse()];
-  reply(res, 200, { current: entry.rev, deleted: entry.deletedAt !== undefined, versions });
+  const named = [...(entry.named ?? [])].reverse().map(({ id: version, name, at, by, byName }) => ({ id: version, name, at, by, byName }));
+  reply(res, 200, { current: entry.rev, deleted: entry.deletedAt !== undefined, versions, named });
+}
+
+/* ---------------- named versions ---------------- */
+
+function readVersionName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || [...name].length > MAX_VERSION_NAME || /\p{Cc}/u.test(name)) throw badRequest(`a version's name is text of 1 to ${MAX_VERSION_NAME} characters`);
+  return name;
+}
+
+const namedIn = (entry: DesignEntry, version: string) => (entry.named ?? []).find((v) => v.id === version);
+
+/**
+ * `PUT …/designs/:id/versions/:v {name, design}`: keeps the design as a named version under the id the browser chose. One that is
+ * there already is answered as made (a retry whose answer was lost), whatever was sent. Not refused while the design is open
+ * live: a named version is a copy, not the design. 409 `deleted` for a deleted design, 409 `too-many` past 50, 413 `quota`.
+ */
+export async function putNamed(ctx: Ctx, req: IncomingMessage, res: ServerResponse, space: string, rawId: string, rawVersion: string) {
+  const { user, asker } = await access(ctx, req, space, "write");
+  const id = readId(rawId, SAFE_ID, "a design");
+  const version = readId(rawVersion, SERVER_ID, "a version");
+  const body = await readJson(req, ctx.o.maxDesignBytes + 16 * 1024);
+  exactly(body, ["name", "design"]);
+  const name = readVersionName(body.name);
+  const { json } = readDesign(ctx, body.design, id);
+  const text = `{"design":${json}}`;
+  const bytes = Buffer.byteLength(text);
+  const answer = await change<{ status: number; at: number }>(ctx, space, asker, async (m) => {
+    const entry = designIn(m, id);
+    if (!entry) throw notFound("no such design");
+    const there = namedIn(entry, version);
+    if (there) return { value: { status: 200, at: there.at }, changed: false };
+    if (entry.deletedAt !== undefined) throw refuse(409, "deleted", "this design was deleted");
+    if ((entry.named ?? []).length >= MAX_NAMED) throw refuse(409, "too-many", `a design keeps ${MAX_NAMED} named versions at most`);
+    if (spaceBytes(m) + bytes > ctx.o.spaceQuotaBytes) throw quota();
+    await ctx.storage.saveNamed(space, id, version, text);
+    const made: NamedEntry = { id: version, name, at: ctx.now(), by: user.id, byName: user.name, bytes };
+    entry.named = [...(entry.named ?? []), made];
+    return { value: { status: 201, at: made.at }, changed: true };
+  });
+  reply(res, answer.status, { id: version, at: answer.at });
+}
+
+/** `GET …/designs/:id/versions/:v`: the design of a named version, with its details. */
+export async function getNamed(ctx: Ctx, req: IncomingMessage, res: ServerResponse, space: string, rawId: string, rawVersion: string) {
+  await access(ctx, req, space, "read");
+  const id = readId(rawId, SAFE_ID, "a design");
+  const version = readId(rawVersion, SERVER_ID, "a version");
+  const entry = designIn(await ctx.storage.loadManifest(space), id);
+  const named = entry && namedIn(entry, version);
+  if (!named) throw notFound("no such version");
+  const kept = await ctx.storage.loadNamed(space, id, version);
+  if (!kept) throw new Error(`the manifest of ${space} names version ${version} of a design, and it is not there`);
+  const { bytes: _bytes, ...details } = named;
+  reply(res, 200, { ...details, design: kept.design });
+}
+
+/** `PATCH …/designs/:id/versions/:v {name}`: names it again. */
+export async function renameNamed(ctx: Ctx, req: IncomingMessage, res: ServerResponse, space: string, rawId: string, rawVersion: string) {
+  const { asker } = await access(ctx, req, space, "write");
+  const id = readId(rawId, SAFE_ID, "a design");
+  const version = readId(rawVersion, SERVER_ID, "a version");
+  const body = await readJson(req, SMALL_BODY);
+  exactly(body, ["name"]);
+  const name = readVersionName(body.name);
+  await change(ctx, space, asker, async (m) => {
+    const entry = designIn(m, id);
+    const named = entry && namedIn(entry, version);
+    if (!named) throw notFound("no such version");
+    if (named.name === name) return { value: null, changed: false };
+    named.name = name;
+    return { value: null, changed: true };
+  });
+  reply(res, 200, { ok: true });
+}
+
+/** `DELETE …/designs/:id/versions/:v`: one that is not there is gone already. */
+export async function deleteNamed(ctx: Ctx, req: IncomingMessage, res: ServerResponse, space: string, rawId: string, rawVersion: string) {
+  const { asker } = await access(ctx, req, space, "write");
+  const id = readId(rawId, SAFE_ID, "a design");
+  const version = readId(rawVersion, SERVER_ID, "a version");
+  await change(ctx, space, asker, async (m) => {
+    const entry = designIn(m, id);
+    if (!entry || !namedIn(entry, version)) return { value: null, changed: false };
+    entry.named = entry.named!.filter((v) => v.id !== version);
+    if (!entry.named.length) delete entry.named;
+    // the manifest first: a crash after it leaves a file that nothing names, never a name without its file
+    await ctx.storage.saveManifest(space, m);
+    await ctx.storage.removeNamed(space, id, version);
+    return { value: null, changed: false };
+  });
+  reply(res, 200, { ok: true });
 }
 
 /** Makes a kept revision the current one, as a new revision; a deleted design comes back with it. */
@@ -731,7 +834,7 @@ export function changesAfter(m: Manifest, since: number, limit: number) {
   const items: Item[] = [];
   for (const [id, e] of Object.entries(m.designs)) {
     if (e.seq <= since) continue;
-    const { versions: _versions, bytes: _bytes, ...rest } = e;
+    const { versions: _versions, bytes: _bytes, named: _named, ...rest } = e;
     items.push({ seq: e.seq, kind: "designs", value: { id, ...rest, deletedAt: e.deletedAt ?? null } });
   }
   for (const [id, f] of Object.entries(m.folders)) if (f.seq > since) items.push({ seq: f.seq, kind: "folders", value: { id, ...f, deletedAt: f.deletedAt ?? null } });

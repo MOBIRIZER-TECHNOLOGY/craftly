@@ -521,6 +521,50 @@ describe("resizing other kinds of element", () => {
     expect(img.crop.h).toBe(2);
   });
 
+  it("crops an image from a side with Alt about its centre: the picture does not jump", async () => {
+    const photo = createImage({ id: "img", src: "https://example.test/p.jpg", x: 500, y: 300, width: 200, height: 150, naturalWidth: 400, naturalHeight: 300 });
+    const rig = await mountWorkspace(canvasDesign([photo]));
+    noSnap();
+    selectIds("img");
+    rig.down(700, 375, { target: rig.handle("resize:e"), alt: true });
+    rig.move(650, 375, { alt: true });
+    rig.up(650, 375, { alt: true });
+    const img = elementOf<ImageElement>("img");
+    expect([img.x, img.y, img.width, img.height]).toEqual([550, 300, 100, 150]);
+    // the picture is still where it was on the page: from x 500, 200 wide
+    expect(img.x + img.crop.x * img.width).toBeCloseTo(500);
+    expect(img.crop.w * img.width).toBeCloseTo(200);
+  });
+
+  it("keeps the straightening of a picture when a side handle crops it", async () => {
+    const photo = createImage({ id: "img", src: "https://example.test/p.jpg", x: 500, y: 300, width: 200, height: 150, naturalWidth: 400, naturalHeight: 300 });
+    photo.crop = { x: -0.25, y: -0.25, w: 1.5, h: 1.5, rotation: 12 };
+    const rig = await mountWorkspace(canvasDesign([photo]));
+    noSnap();
+    selectIds("img");
+    rig.down(700, 375, { target: rig.handle("resize:e") });
+    rig.move(600, 375);
+    rig.up(600, 375);
+    expect(elementOf<ImageElement>("img").crop.rotation).toBe(12);
+  });
+
+  it("zooms an uncropped picture just enough when a side handle pulls the frame past it, leaving no empty strip", async () => {
+    const photo = createImage({ id: "img", src: "https://example.test/p.jpg", x: 500, y: 300, width: 200, height: 150, naturalWidth: 400, naturalHeight: 300 });
+    const rig = await mountWorkspace(canvasDesign([photo]));
+    noSnap();
+    selectIds("img");
+    rig.down(700, 375, { target: rig.handle("resize:e") });
+    rig.move(800, 375);
+    rig.up(800, 375);
+    const img = elementOf<ImageElement>("img");
+    expect([img.x, img.width, img.height]).toEqual([500, 300, 150]);
+    expect(img.crop.w).toBeCloseTo(1);
+    expect(img.crop.h).toBeGreaterThanOrEqual(1);
+    expect(img.crop.x).toBeCloseTo(0);
+    expect(img.crop.y).toBeLessThanOrEqual(0);
+    expect(img.crop.y + img.crop.h).toBeGreaterThanOrEqual(1);
+  });
+
   it("keeps a clip in proportion when a corner is dragged and scales its radius, as a picture", async () => {
     const clip = createVideo({ id: "vid", src: "asset:clip", x: 500, y: 300, width: 200, height: 150, naturalWidth: 400, naturalHeight: 300, radius: 10 });
     const rig = await mountWorkspace(canvasDesign([clip]));

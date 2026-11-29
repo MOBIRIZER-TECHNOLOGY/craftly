@@ -7,7 +7,7 @@
 import type { Design } from "@/core/types";
 import { m } from "@/i18n";
 import type { PresenceHeard, PresenceState } from "./presence";
-import type { ClientMsg, DeniedReason, Feature } from "./protocol";
+import { appliedWhenReplaced, type ClientMsg, type DeniedReason, type Feature } from "./protocol";
 import { Session, type Outbox } from "./session";
 
 export type LiveStatus = "connecting" | "live" | "reconnecting" | "denied" | "closed";
@@ -45,6 +45,8 @@ export interface LiveOptions {
   onStatus?(status: LiveStatus, reason: DeniedReason | null): void;
   /** Where another person in the room is, or that they have gone: what the server passed on, after it has been read. */
   onPresence?(heard: PresenceHeard): void;
+  /** The text box `id` that this person opened is held by `peer`, whose browser does not merge text: it is to be closed. */
+  onTaken?(id: string, peer: number): void;
 }
 
 const OPEN = 1;
@@ -91,6 +93,11 @@ export class Live {
     });
   }
 
+  /** Whether text typed into one box at once is merged by this server (`Session.sharesText`): false until the welcome says so. */
+  get sharesText(): boolean {
+    return this.session.sharesText;
+  }
+
   /** Whether comments are shared with this server (`Session.sharesComments`): false until the welcome says so. */
   get sharesComments(): boolean {
     return this.session.sharesComments;
@@ -134,7 +141,9 @@ export class Live {
       // one (it lets go of its socket before it opens the next), so it is another tab that started with a copy of what this tab
       // keeps for a reload, name and batch numbers included. Under one name the two would close each other's connection for good
       // and number different batches alike, of which the server applies only the first. This one goes on under a name of its own.
-      if ((event as { code?: unknown } | null)?.code === REPLACED) this.session.rename(newName());
+      // The server says which of its batches it had applied (a server from before this does not): those are not sent again.
+      const closed = event as { code?: unknown; reason?: unknown } | null;
+      if (closed?.code === REPLACED) this.session.rename(newName(), appliedWhenReplaced(closed.reason));
       this.lost();
     };
     socket.onerror = () => undefined;
@@ -239,6 +248,7 @@ export class Live {
       this.setStatus("live");
     }
     if (outcome.presence) this.opts.onPresence?.(outcome.presence);
+    if (outcome.taken) this.opts.onTaken?.(outcome.taken.id, outcome.taken.peer);
     if (outcome.rejected !== undefined) this.opts.onRejected?.(outcome.rejected);
     if (outcome.changed) this.opts.onChange();
   }

@@ -701,6 +701,28 @@ describe("<PresentMode>: the presenter window", () => {
     await waitFor(() => expect(win.last()).toEqual({ index: 0, count: 3, notes: "Welcome everyone", nextName: "Page 2 of 3" }));
   });
 
+  it("shows the window the page the show is on as soon as it opens, before any page is turned", async () => {
+    const win = stubPresenterWindow();
+    await present(chromeDesign(), 2);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("button", { name: "Open presenter window" }));
+    expect(win.channel.postMessage).toHaveBeenCalled();
+    expect(win.last()).toEqual({ index: 2, count: 3, notes: "Thank you", nextName: "End of the presentation" });
+    expect(counter()).toBe("3/3");
+  });
+
+  it("does not turn back when the channel carries a state (the show's own, or another tab's)", async () => {
+    const win = stubPresenterWindow();
+    await present(chromeDesign(), 1);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("button", { name: "Open presenter window" }));
+    act(() => win.channel.onmessage!({ data: { index: 1, count: 3, notes: "", nextName: "" } as unknown as string }));
+    await flush();
+    expect(counter()).toBe("2/3");
+    win.command("next");
+    await waitFor(() => expect(counter()).toBe("3/3"));
+  });
+
   it("tells the window when the show is on its last page", async () => {
     const win = stubPresenterWindow();
     await present(chromeDesign(), 1);

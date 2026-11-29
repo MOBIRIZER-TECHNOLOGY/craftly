@@ -108,6 +108,25 @@ export function planAutoplay(pages: readonly (Pick<Page, "duration" | "transitio
   return { timeline, offset: seg ? seg.playStart : 0 };
 }
 
+/**
+ * Seconds `t` of an auto-play plan's timeline as seconds of the design's own timeline (`design`, with every transition), which is
+ * the clock the design's sounds and the presenter's page starts run on. The same for a plan with the transitions; with reduced
+ * motion the plan leaves them out, so each page is moved to where it starts in the design.
+ */
+export function designTimeOf(plan: AutoplayPlan, t: number, design: Timeline): number {
+  if (plan.timeline === design || !Number.isFinite(t)) return t;
+  const segs = plan.timeline.segments;
+  if (!segs.length) return t;
+  let i = segs.length - 1;
+  while (i > 0 && t < segs[i].start) i--;
+  const own = segs[i];
+  const there = design.segments[own.page];
+  if (!there) return t;
+  // a moment inside the plan's transition into the page (or before the start) stands at that place of the design's transition
+  if (t < own.playStart) return there.playStart - Math.min(there.transition, own.playStart - t);
+  return there.playStart + (t - own.playStart);
+}
+
 export interface AutoplayMoment {
   frame: TimelineFrame;
   /** the last page has had its time: this is the final frame and playback is over */

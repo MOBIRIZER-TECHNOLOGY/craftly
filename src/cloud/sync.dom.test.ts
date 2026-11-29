@@ -29,7 +29,7 @@ import { wipeDatabase } from "@/test/logicDb";
 import { moveIntoAccount, redeemInvite, signOutAccount, signInAccount } from "./account";
 import { CloudError, cloudErrorText } from "./api";
 import { designLock, holdLock, SYNC_LOCK } from "./locks";
-import { saveSession, useCloud, type CloudSession } from "./state";
+import { CURSORS_KEY, saveSession, useCloud, type CloudSession } from "./state";
 import { countWaiting, keepAsCopy, markInStep, MAX_CONFLICT_COPIES, requestSync, sendOne, startSync, stopSync, syncNow, syncOnce, waitingDesigns } from "./sync";
 import { useSyncStatus } from "./syncStatus";
 
@@ -353,6 +353,34 @@ describe("a conflict", () => {
     expect(useSyncStatus.getState().problem).toContain(String(MAX_CONFLICT_COPIES));
     expect((await listDesigns()).filter((d) => d.title.includes("(edited on")).length).toBe(MAX_CONFLICT_COPIES);
   }, 120_000);
+
+  const song = { id: "au1", src: "asset:a_song", duration: 30, trimStart: 0, trimEnd: 30, startAt: 0 };
+  it.each([
+    ["a sound of the design", { audio: [song] }, (d: Design): Design => ({ ...d, audio: [{ ...song, trimEnd: 12 }] }), (d?: Design | null) => d?.audio?.[0].trimEnd, 12],
+    [
+      "a guide",
+      { guides: { vertical: [10], horizontal: [] } },
+      (d: Design): Design => ({ ...d, guides: { vertical: [10, 150], horizontal: [] } }),
+      (d?: Design | null) => d?.guides?.vertical,
+      [10, 150],
+    ],
+    ["the margin", { margin: 10 }, (d: Design): Design => ({ ...d, margin: 24 }), (d?: Design | null) => d?.margin, 24],
+  ] as const)("keeps an edit of %s made here when the other device only renamed the design, as a copy", async (_what, extra, change, read, edited) => {
+    const design = await local("Soundtrack", extra as Partial<Design>);
+    await run();
+    await edit(design.id, change);
+    // the other device renames it: a new revision, the same pages
+    await call(b, "PUT", designAt(design.id), { token: other, body: { baseRev: 1, design: { ...design, title: "Renamed" } } });
+    // what a room had is not what is here now
+    expect(await markInStep(design.id, (await remote(design.id)).body.design)).toBe(false);
+    const report = await run();
+    expect(report.conflicts).toBe(1);
+    expect((await listVersions(design.id)).map((v) => v.label)).toContain("Before sync");
+    const copy = (await listDesigns()).find((d) => d.title.includes("(edited on Test laptop)"))!;
+    expect(read(await getDesign(copy.id))).toEqual(edited);
+    expect(read((await remote(copy.id)).body.design)).toEqual(edited);
+    expect(await countWaiting()).toBe(0);
+  });
 });
 
 describe("a design open in the editor", () => {
@@ -768,6 +796,34 @@ describe("a server that refuses a design that is sent", () => {
     expect(await waitingDesigns()).toEqual(new Set([odd.id]));
   });
 
+  it("keeps an edit of a design the server no longer knows (its deletion purged) as a new design", async () => {
+    const design = await local("Long gone");
+    await run();
+    await edit(design.id, (d) => ({ ...d, pages: [...d.pages, createPage()] }));
+    const report = await run({ fetch: refusing(design.id, 404, { code: "not-found" }).fetch });
+    expect(report).toMatchObject({ forked: 1, pushed: 1, problems: [] });
+    expect(await getSummary(design.id)).toBeNull();
+    const kept = (await listDesigns()).find((d) => d.title === "Long gone")!;
+    expect(kept.id).not.toBe(design.id);
+    expect((await remote(kept.id)).body.design.pages).toHaveLength(2);
+    expect(await countWaiting()).toBe(0);
+  });
+
+  it("gives a design a new id once in a run, however often the server says it has another design under its id", async () => {
+    const design = await local("Unlucky");
+    const always = serverThat((method, path) => (method === "PUT" && /\/designs\/[^/]+$/.test(path) ? { status: 409, body: { code: "exists", rev: 1 } } : undefined));
+    const report = await run({ fetch: always.fetch });
+    expect(report).toMatchObject({ forked: 1, pushed: 0, problems: [m.cloud.sync.refused("Unlucky")] });
+    expect(always.seen.filter((r) => r.startsWith("PUT ") && /\/designs\/[^/]+$/.test(r))).toHaveLength(2);
+    const here = (await listDesigns()).filter((d) => d.title === "Unlucky");
+    expect(here).toHaveLength(1);
+    expect(here[0].id).not.toBe(design.id);
+    expect(await countWaiting()).toBe(1);
+    // a server that answers again is believed again
+    expect((await run()).pushed).toBe(1);
+    expect((await remote(here[0].id)).status).toBe(200);
+  });
+
   it("takes an answer to an upload without a revision as a bad answer, for that design only, and sends it again next run", async () => {
     const odd = await local("Answered oddly");
     const fine = await local("Fine");
@@ -906,9 +962,11 @@ describe("a conflict found while sending", () => {
     const future = serverThat((method, path) =>
       method === "GET" && path === designAt(design.id) ? (real) => ({ ...real, design: { ...(real.design as object), version: 99 } }) : undefined,
     );
+    const cursor = (await metaGet<Record<string, number>>(CURSORS_KEY, {}))[space()];
     const report = await run({ fetch: future.fetch });
     expect(report).toMatchObject({ conflicts: 0, problems: [m.cloud.sync.newer] });
     expect((await getDesign(design.id))?.pages).toHaveLength(2);
+    expect((await metaGet<Record<string, number>>(CURSORS_KEY, {}))[space()]).toBe(cursor);
   });
 
   it("gives a design edited here that the other device deleted a new id, and its saved versions go with it", async () => {
@@ -935,6 +993,10 @@ describe("taking designs from a server that answers unexpectedly", () => {
     expect(report).toMatchObject({ pulled: 0, problems: [m.cloud.sync.newer] });
     expect(await getSummary(made.id)).toBeNull();
     expect(useSyncStatus.getState()).toMatchObject({ state: "problem", problem: m.cloud.sync.newer });
+    // the cursor stays before it: once Craftly can read it, the design is fetched
+    expect((await metaGet<Record<string, number>>(CURSORS_KEY, {}))[space()] ?? 0).toBe(0);
+    expect((await run()).pulled).toBe(1);
+    expect(await getSummary(made.id)).toMatchObject({ title: "From the future" });
   });
 
   it.each([
@@ -1278,6 +1340,33 @@ describe("folders", () => {
     expect((await foldersThere()).map((f) => f.id)).toEqual([fine.id]);
     await run();
     expect((await foldersThere()).map((f) => f.id).sort()).toEqual([fine.id, refused.id].sort());
+  });
+
+  it("keeps a new design in its folder here when the server could not take the folder, and moves it in there once it can", async () => {
+    const folder = await createFolder("Full");
+    const design = await local("In the folder", { folderId: folder.id });
+    const full = serverThat((method, path) => (method === "PUT" && path.endsWith(`/folders/${folder.id}`) ? { status: 413, body: { code: "quota" } } : undefined));
+    expect((await run({ fetch: full.fetch })).pushed).toBe(1);
+    expect((await remote(design.id)).body.design.folderId).toBeNull();
+    // the feed's "no folder" is what the server kept, not a move made on another device
+    await run({ fetch: full.fetch });
+    expect((await getSummary(design.id))?.folderId).toBe(folder.id);
+    expect(await countWaiting()).toBe(1);
+    await run();
+    expect((await remote(design.id)).body.design.folderId).toBe(folder.id);
+    expect((await getSummary(design.id))?.folderId).toBe(folder.id);
+    expect(await countWaiting()).toBe(0);
+  });
+
+  it("sends a new design to a server from before, which answers only its revision, and is then in step", async () => {
+    const folder = await createFolder("Kept");
+    const design = await local("Older server", { folderId: folder.id });
+    const before = serverThat((method, path) => (method === "PUT" && path === designAt(design.id) ? (real) => ({ rev: real.rev }) : undefined));
+    expect((await run({ fetch: before.fetch })).pushed).toBe(1);
+    expect(await countWaiting()).toBe(0);
+    await run();
+    expect((await getSummary(design.id))?.folderId).toBe(folder.id);
+    expect((await remote(design.id)).body.design.folderId).toBe(folder.id);
   });
 
   it("stops the run when the server fails while a folder is sent", async () => {

@@ -29,7 +29,7 @@ the asset check of `roomAssetIn`) live in `src/server/http.ts`.
 | `sessions/<sha256(token)>.json` | `{id, userId, device, createdAt, lastUsedAt, expiresAt}` |
 | `teams/<teamId>.json` | `{id, name, createdAt, members: {userId: role}, invites: [{id, hash, role, usesLeft, expiresAt, createdAt}]}` |
 | `codes/<sha256(code)>.json` | a sign-up code `{kind: "signup", usesLeft, expiresAt}`, an invite `{kind: "invite", teamId, inviteId}` or a reset `{kind: "reset", userId, expiresAt}` |
-| `spaces/<spaceId>/manifest.json` | `{seq, designs: {id: {rev, metaSeq, seq, title, folderId, starred, trashedAt, deletedAt?, bytes, updatedAt, versions: [{rev, bytes, at}]}}, folders: {id: {name, parentId, createdAt, seq, deletedAt?}}, assets: {id: {mime, bytes, seq, createdAt}}}`, written whole through a queue per space |
+| `spaces/<spaceId>/manifest.json` | `{seq, designs: {id: {rev, metaSeq, seq, title, folderId, starred, trashedAt, deletedAt?, bytes, updatedAt, versions: [{rev, bytes, at}], named?: [{id, name, at, by, byName, bytes}]}}, folders: {id: {name, parentId, createdAt, seq, deletedAt?}}, assets: {id: {mime, bytes, seq, createdAt}}}`, written whole through a queue per space |
 | `spaces/<spaceId>/designs/<sha256(id)>/<rev>.json` | `{rev, thumbnail, design}`: the current revision and the 10 before it, each a file |
 | `spaces/<spaceId>/assets/<sha256(id)>.json` | an upload, `{mime, base64}` |
 
@@ -85,10 +85,11 @@ with `Retry-After`.
 | `POST /api/invites/redeem {code}` | joins a team |
 | `GET /api/spaces/:s/changes?since=&limit=500` | `{cursor, more, designs, folders, assets}` |
 | `GET /api/spaces/:s/designs/:id` | `{design, rev, thumbnail}` |
-| `PUT /api/spaces/:s/designs/:id {baseRev or null, design, thumbnail?}` | `{rev}`; 409 `conflict {rev}`, 409 `exists`, 409 `deleted`, 409 `live {room}` (step 14), 413 `quota` |
+| `PUT /api/spaces/:s/designs/:id {baseRev or null, design, thumbnail?}` | `{rev, folderId}` (the folder the server kept: null when that folder is not in the space); 409 `conflict {rev}`, 409 `exists`, 409 `deleted`, 409 `live {room}` (step 14), 413 `quota` |
 | `PATCH /api/spaces/:s/designs/:id/meta {title?, folderId?, starred?, trashedAt?}` | per field, last write wins, never a conflict |
 | `DELETE /api/spaces/:s/designs/:id` | a tombstone, kept 90 days |
-| `GET …/designs/:id/versions`, `POST …/designs/:id/restore {rev}` | revisions |
+| `GET …/designs/:id/versions`, `POST …/designs/:id/restore {rev}` | revisions, and the named versions (`named`, newest first) |
+| `PUT` / `GET` / `PATCH {name}` / `DELETE …/designs/:id/versions/:v` | a named version ("Named versions" below) |
 | `PUT` / `GET /api/spaces/:s/assets/:id`, `POST …/assets/missing {ids}` | uploads, with the checks room pictures get and `svgProblem` |
 | `PUT` / `GET` / `HEAD /api/spaces/:s/media/:id` | clips and sounds, as themselves and streamed ("Clips and sounds" below) |
 | `PUT` / `DELETE /api/spaces/:s/folders/:id` | folders |
@@ -174,7 +175,9 @@ differs from the design above, and why:
   details and `rev`, `metaSeq`, `seq`, `updatedAt`, `deletedAt` (or null); not their content.
 - **Limits**: failed sign-ins (also wrong old passwords) are counted per address, per account and address, and per account; a
   sign-up counts every attempt; wrong codes (invites, sign-up codes, reset codes, recovery codes) are counted per address and a
-  right one is not. Hashing more than 4 at once is 503 `busy`. A person who does not exist is checked against a random salt at the
+  right one is not. At most 4 hashes run at once; more wait (64 at most, 3 s each at most) and are then 503 `busy`. One address
+  may have 2 going, and one place is kept for a sign-in from an address the account used lately, for changing a password, and
+  for a reset from such an address (`createHasher` in `passwords.ts`). A person who does not exist is checked against a random salt at the
   server's cost, so a sign-in for them takes as long as one with a wrong password.
 - **A reset with the recovery code uses it up** and answers a new one; changing the password ends every other session; a
   sign-in's `device` is optional (empty when not given).
@@ -414,11 +417,35 @@ the design names (`asset:<id>` anywhere in it) that the space has not got, check
 fit stays the room's, is written to the log and counted (`write_back_files_refused_total`), and the design is written back all
 the same.
 
+**Named versions** (2026-11-29). A version a person names in **File > Version history** is kept on the device first, always
+(`nameVersion` in `src/core/library.ts`: a `name`, and for a design of a space a `share: {id, sent}` with an id chosen there).
+For a design of a space it is also kept by the server, where the person's other devices and the team see it: `PUT
+…/designs/:id/versions/:v {name, design}` keeps the design as a file of its own beside the revisions (`named-<v>.json`), under
+the id the browser chose, so a retry whose answer was lost makes nothing twice (one that is there is answered as made, whatever
+was sent). The design is checked as a `PUT` of the design is; a name is 1 to 100 characters without control characters. At most
+50 to a design (409 `too-many`); they count towards the space's quota (413 `quota`); a deleted design takes none (409 `deleted`)
+and they go with it when it is purged; and a design open live takes them (a named version is a copy, not the design). `GET`
+gives it back with its design; `PATCH {name}` names it again; `DELETE` removes it (the manifest first). Any editor of a team may
+rename or delete any of the team's named versions; a viewer reads them. The changes feed does not carry them: the dialog asks.
+
+The dialog sends a new named version at once (`shareNow`, `src/cloud/versions.ts`), its pictures and clips first, as a design's
+go. When it cannot (offline, or the server has not got the design yet: 404), sync sends it after the designs of the space
+(`sendNamedVersion` in `sync.ts`); one the server will never keep (the design deleted there, 50 already, refused) stays a
+version of this device only and is not tried again. A version of the server that is not on the device (made elsewhere, or by
+somebody else) is fetched when it is opened, with the pictures and clips it uses. Restoring one is an edit of the design, as
+restoring a version of the device is, so it goes to the server or the room the way every edit goes, and "Before restoring" is
+kept on the device first.
+
+Not shared: the versions the app saves by itself (every five minutes, "Before restoring", "Before sync" ...), which stay on the
+device that made them; the server's revisions, which are a step of sync every few seconds and are not shown; and the named
+versions a design had before it was moved into an account (named from then on, they are shared). A named version deleted on
+another device stays on a device that kept its own copy, as a version of that device.
+
 **Signing in where there are designs already**: "Move N designs into your account?" with Move all, Choose and Not now. Moving
 sets `space` and pushes with `baseRev: null`; a different design under that id on the server (409 `exists`) is pushed as a copy
 with a new id.
 
-**Signing out** sends what waits first. Offline, it offers to keep copies on the device as plain local designs; otherwise the
+**Signing out** sends what waits first (a design with a named version that has not reached the server counts as waiting). Offline, it offers to keep copies on the device as plain local designs; otherwise the
 account's designs are removed from the device (the default, for shared computers). Designs never moved into the account stay.
 
 ## Client
@@ -464,6 +491,12 @@ account's designs are removed from the device (the default, for shared computers
   `live`, writing back with comments and after a restart with `FileAccounts`, a failed write-back kept, removal, role changes, a
   deleted team, a disabled account, a reset, a new password, two members at once, a room kept on the disk after its space moved
   on or its design or team went, a viewer with no editor, a session that runs out while seated).
+- Named versions: `accounts/spacesNamed.test.ts` (made under the browser's id, a retry, the refusals, 50 and the quota, a
+  deleted and a purged design, a design open live, a team's viewer and editor), `src/cloud/versions.dom.test.ts` (fake IndexedDB
+  against a real server: sent at once, after the design, after being offline, with a picture only the version uses, kept here
+  when the server deleted the design, the app's own versions never sent, one from another device opened with its picture,
+  renamed and deleted, a team's editor and viewer), `VersionsDialog.shared.test.tsx`, and the hostile answers in
+  `validate.test.ts`.
 - DOM: the step-2 migration, `src/cloud/sync.dom.test.ts` (fake IndexedDB against a real server on port 0), the screens,
   `Shell.test.tsx`, and that a backup leaves out `cloudSession` and `sync`.
 - `e2e/accounts.cjs`: two devices of one person and a second person, from moving local designs in to conflicts, a team, an

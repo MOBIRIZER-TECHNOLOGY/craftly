@@ -501,7 +501,15 @@ export function completeRecords() {
   };
   const folder: Complete<Folder> = { id: "f_complete", name: "Campaigns", createdAt: 1_700_000_000_000, parentId: "f_parent", space: "space_of_a_person_1" };
   const brandKit: Complete<BrandKit> = { colors: ["#7c3aed", "#14b8a6"], fonts: ["Plus Jakarta Sans"], logos: ["a_logo"] };
-  const version: Complete<VersionRecord> = { id: `${design.id}:1700000300000`, designId: design.id, createdAt: 1_700_000_300_000, label: "Saved by you", design };
+  const version: Complete<VersionRecord> = {
+    id: `${design.id}:1700000300000`,
+    designId: design.id,
+    createdAt: 1_700_000_300_000,
+    label: "Saved by you",
+    name: "Sent to the client",
+    share: { id: "nv_complete_version_1", sent: true },
+    design,
+  };
   const asset: Complete<Asset> = {
     id: "a_photo",
     name: "Photo",

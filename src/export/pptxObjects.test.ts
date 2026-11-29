@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createPage, createShape, createText, solid } from "@/core/factory";
+import { createImage, createPage, createShape, createText, solid } from "@/core/factory";
+import type { DesignElement } from "@/core/types";
 import { buildPptxParts, EMU_PER_PX } from "./pptx";
 import { pptxObjectLinks, pptxObjects, pptxObjectXml } from "./pptxObjects";
 
@@ -11,6 +12,8 @@ describe("native PowerPoint objects", () => {
     const rect = createShape("rect", { id: "rect", fill: solid("#112233") });
     const gradient = createShape("rect", {
       id: "gradient",
+      // away from the others, so that it is not drawn over them
+      x: 1000,
       fill: {
         type: "linear",
         angle: 0,
@@ -30,7 +33,8 @@ describe("native PowerPoint objects", () => {
     expect(xml).toContain('txBox="1"');
     expect(xml).toContain('<a:hlinkClick r:id="rId100"/>');
     expect(xml).toContain('rot="900000"');
-    expect(xml).toContain('sz="4800"');
+    // 48 design pixels (the default size, at 96 to the inch) is 36 pt
+    expect(xml).toContain('sz="3600"');
     expect(xml).toContain('b="1"');
     expect(xml).toContain('i="1"');
     expect(xml).toContain("<a:t>Hello</a:t>");
@@ -168,5 +172,66 @@ describe("native PowerPoint objects", () => {
     expect(pptxObjectXml(safe, 11, EMU_PER_PX, "rId101")).toContain('<a:hlinkClick r:id="rId101"/>');
     // the id of a link follows the place of its object on the slide, so it matches the id the slide gives that object
     expect(pptxObjectLinks([unsafe, safe])).toEqual([{ id: "rId101", url: "https://example.com" }]);
+  });
+});
+
+describe("native PowerPoint objects in the stack of a page", () => {
+  const ids = (elements: DesignElement[]) => pptxObjects(createPage({ elements })).map((el) => el.id);
+
+  it("leaves in the picture a shape that something in the picture covers, so it stays under it", () => {
+    const behind = createShape("rect", { id: "behind", x: 0, y: 0, width: 200, height: 200, fill: solid("#112233") });
+    const photo = createImage({ id: "photo", x: 100, y: 100, width: 300, height: 300, src: "asset:photo" });
+    const apart = createShape("ellipse", { id: "apart", x: 600, y: 600, width: 50, height: 50, fill: solid("#445566") });
+    const onTop = createText({ id: "onTop", x: 150, y: 150, width: 100, height: 40, text: "Over" });
+    expect(ids([behind, photo, apart, onTop])).toEqual(["apart", "onTop"]);
+  });
+
+  it("leaves in the picture what lies under a shape that stays in the picture itself", () => {
+    const bottom = createShape("rect", { id: "bottom", x: 0, y: 0, width: 100, height: 100, fill: solid("#112233") });
+    // native on its own, but under a gradient, so it stays in the picture, and so does the rectangle under it
+    const middle = createShape("rect", { id: "middle", x: 50, y: 50, width: 100, height: 100, fill: solid("#445566") });
+    const gradient = createShape("rect", {
+      id: "gradient",
+      x: 120,
+      y: 120,
+      width: 50,
+      height: 50,
+      fill: { type: "linear", angle: 0, stops: [{ offset: 0, color: "#000000" }, { offset: 1, color: "#ffffff" }] }, // prettier-ignore
+    });
+    expect(ids([bottom, middle, gradient])).toEqual([]);
+    // a hidden element is not drawn, so it covers nothing
+    expect(ids([bottom, { ...gradient, x: 0, y: 0, hidden: true }])).toEqual(["bottom"]);
+  });
+
+  it("counts the turn and the shadow of what lies above", () => {
+    const below = createShape("rect", { id: "below", x: 0, y: 0, width: 100, height: 100, fill: solid("#112233") });
+    const turned = createImage({ id: "turned", x: 110, y: 0, width: 100, height: 100, rotation: 45, src: "asset:a" });
+    expect(ids([below, turned])).toEqual([]);
+    const shadowed = createImage({ id: "shadowed", x: 110, y: 0, width: 100, height: 100, shadow: { color: "#000000", blur: 8, x: 4, y: 4 }, src: "asset:a" });
+    expect(ids([below, shadowed])).toEqual([]);
+    expect(ids([below, { ...shadowed, shadow: null }])).toEqual(["below"]);
+  });
+});
+
+describe("native PowerPoint object details", () => {
+  it("writes a mirrored shape with its flips, and an unmirrored one without", () => {
+    const arrow = createShape("arrow-right", { flipH: true });
+    expect(pptxObjectXml(arrow, 10, EMU_PER_PX)).toContain('<a:xfrm flipH="1">');
+    expect(pptxObjectXml({ ...arrow, flipH: false, flipV: true, rotation: 90 }, 10, EMU_PER_PX)).toContain('<a:xfrm rot="5400000" flipV="1">');
+    expect(pptxObjectXml({ ...arrow, flipH: false }, 10, EMU_PER_PX)).not.toMatch(/flip/);
+  });
+
+  it("leaves mirrored text in the picture: PowerPoint would not mirror its letters", () => {
+    const mirrored = createText({ id: "mirrored", text: "Back", flipH: true });
+    expect(pptxObjects(createPage({ elements: [mirrored] }))).toEqual([]);
+  });
+
+  it("writes text boxes without PowerPoint's own margins, so text wraps where it does on the page", () => {
+    expect(pptxObjectXml(createText({ text: "Wrap" }), 10, EMU_PER_PX)).toContain('<a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"/>');
+  });
+
+  it("writes type in points, three quarters of a design pixel, and at least 1 pt", () => {
+    const size = (px: number) => /sz="(\d+)"/.exec(pptxObjectXml(createText({ text: "A", fontSize: px }), 10, EMU_PER_PX))?.[1];
+    expect([size(48), size(13), size(0.5)]).toEqual(["3600", "975", "100"]);
   });
 });

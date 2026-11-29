@@ -658,6 +658,7 @@ describe("formatting the selected characters", () => {
     expect(applyInline({ weight: 300 })).toBe(true);
     expect(paragraphs()[0].runs).toEqual([{ text: "Hello", weight: 300 }, { text: " world" }]);
     expect(model().fontWeight).toBe(400);
+    expect(useTextSelectionStyle.getState().style.weight).toBe(300);
   });
 
   it("sets a weight without touching the size of the characters, and without the command for a size", async () => {
@@ -772,6 +773,26 @@ describe("leaving the editor", () => {
     expect(currentPage().elements.find((e) => e.id === "t")).toBeUndefined();
   });
 
+  it("removes a text box left empty when another page is chosen, from the page it was on", async () => {
+    const { editor } = await openEditor();
+    const first = state().activePageId;
+    let second = "";
+    act(() => {
+      second = getActions().addPage();
+      getActions().setActivePage(first);
+      getActions().startTextEdit("t");
+    });
+    browserSets(document.querySelector<HTMLElement>("[data-cf-text-editor]") ?? editor, "");
+    // the page strip: the box was still being edited, and empty, when the other page was chosen
+    act(() => getActions().setActivePage(second));
+    expect(state().activePageId).toBe(second);
+    expect(
+      state()
+        .design!.pages.find((p) => p.id === first)!
+        .elements.find((e) => e.id === "t"),
+    ).toBeUndefined();
+  });
+
   it("removes a text box that only holds blanks", async () => {
     const { editor } = await openEditor();
     browserSets(editor, "<div>  ​ </div>");
@@ -811,5 +832,62 @@ describe("under React's strict mode", () => {
     act(() => getActions().startTextEdit("t"));
     expect(rig.container.querySelector("[data-cf-text-editor]")).toBeTruthy();
     expect(window.getSelection()?.toString()).toBe("Hello world");
+  });
+});
+
+describe("letters that arrive while the box is open (somebody else typing in it, in a shared design)", () => {
+  /** The text before the caret, as the box shows it. */
+  const beforeCaret = (editor: HTMLElement) => {
+    const range = document.createRange();
+    const sel = window.getSelection()!.getRangeAt(0);
+    range.setStart(editor, 0);
+    range.setEnd(sel.startContainer, sel.startOffset);
+    return range.toString();
+  };
+
+  it("are shown in the box, with the caret still behind the same letter", async () => {
+    const { editor } = await openEditor();
+    select(editor, 5, 5);
+    act(() => getActions().setTextParagraphs("t", [{ runs: [{ text: "Oh, Hello world" }] }]));
+    expect(editor.textContent).toBe("Oh, Hello world");
+    expect(beforeCaret(editor)).toBe("Oh, Hello");
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world");
+  });
+
+  it("are merged with what this person typed and the box had not passed on yet", async () => {
+    const { editor } = await openEditor();
+    // the browser has put "!" in the box, and the letters of the other arrive before its input event
+    editor.innerHTML = "<div>Hello world!</div>";
+    select(editor, 12, 12);
+    act(() => getActions().setTextParagraphs("t", [{ runs: [{ text: "Oh, Hello world" }] }]));
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world!");
+    expect(editor.textContent).toBe("Oh, Hello world!");
+    expect(beforeCaret(editor)).toBe("Oh, Hello world!");
+  });
+
+  it("wait while a word is being composed, and join it when it is done", async () => {
+    const { editor } = await openEditor();
+    fireEvent.compositionStart(editor);
+    act(() => getActions().setTextParagraphs("t", [{ runs: [{ text: "Oh, Hello world" }] }]));
+    // the box is not built again under the input method
+    expect(editor.textContent).toBe("Hello world");
+    editor.innerHTML = "<div>Hello world, 你好</div>";
+    fireEvent.input(editor);
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world");
+    fireEvent.compositionEnd(editor);
+    expect(paragraphs()[0].runs[0].text).toBe("Oh, Hello world, 你好");
+    expect(editor.textContent).toBe("Oh, Hello world, 你好");
+  });
+
+  it("leave the box alone when it is this person's own typing that changed the text", async () => {
+    const { editor } = await openEditor();
+    const div = editor.firstElementChild;
+    browserSets(editor, "<div>Hello world?</div>");
+    const same = editor.firstElementChild;
+    expect(paragraphs()[0].runs[0].text).toBe("Hello world?");
+    // (not built again: the node the browser left is still there)
+    expect(same).not.toBe(div);
+    act(() => undefined);
+    expect(editor.firstElementChild).toBe(same);
   });
 });
