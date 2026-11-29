@@ -58,7 +58,8 @@ describe("QR code app", () => {
     expect(payload()).toBe("https://example.com");
     expect(screen.getByRole("textbox", { name: "Web address" })).toHaveProperty("value", "https://example.com");
     expect(kind("Link").getAttribute("aria-checked")).toBe("true");
-    expect(add().hasAttribute("disabled")).toBe(false);
+    // the button is enabled once the picture of the code is made, which can take a moment on a slow machine
+    await waitFor(() => expect(add().hasAttribute("disabled")).toBe(false));
     const svg = decodeSvg(code()!);
     expect(extractSvgColors(svg).sort()).toEqual(["#0e1318", "#ffffff"]);
   });
