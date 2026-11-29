@@ -237,31 +237,35 @@ export async function putDesign(ctx: Ctx, req: IncomingMessage, res: ServerRespo
   const { design, json } = readDesign(ctx, body.design, id);
   const content = { thumbnail: readThumbnail(body.thumbnail), json };
 
-  const answer = await change<{ status: number; rev: number; dropped: { rev: number }[] }>(ctx, space, asker, async (m) => {
+  const answer = await change<{ status: number; rev: number; folderId: string | null; dropped: { rev: number }[] }>(ctx, space, asker, async (m) => {
     notLive(ctx, space, id);
     const entry = designIn(m, id);
     if (entry?.deletedAt !== undefined) throw refuse(409, "deleted", "this design was deleted; it can be restored or sent as a new design", { rev: entry.rev });
     if (baseRev === null) {
       if (entry) {
         // a retry of the write that made it: the same content is the same design
-        if (await sameContent(ctx, space, id, entry.rev, json)) return { value: { status: 200, rev: entry.rev, dropped: [] }, changed: false };
+        if (await sameContent(ctx, space, id, entry.rev, json)) return { value: { status: 200, rev: entry.rev, folderId: entry.folderId, dropped: [] }, changed: false };
         throw refuse(409, "exists", "there is another design under this id", { rev: entry.rev });
       }
       if (liveDesigns(m) >= ctx.o.maxDesignsPerSpace) throw quota();
-      const { rev } = await writeRevision(ctx, space, m, id, undefined, content, { ...detailsOf(m, design), metaSeq: m.seq + 1 });
-      return { value: { status: 201, rev, dropped: [] }, changed: true };
+      const details = detailsOf(m, design);
+      const { rev } = await writeRevision(ctx, space, m, id, undefined, content, { ...details, metaSeq: m.seq + 1 });
+      return { value: { status: 201, rev, folderId: details.folderId, dropped: [] }, changed: true };
     }
     if (!entry) throw refuse(404, "not-found", "there is no such design to change");
     if (baseRev !== entry.rev) {
       // a retry of the write that made the current revision
-      if (baseRev === entry.rev - 1 && (await sameContent(ctx, space, id, entry.rev, json))) return { value: { status: 200, rev: entry.rev, dropped: [] }, changed: false };
+      if (baseRev === entry.rev - 1 && (await sameContent(ctx, space, id, entry.rev, json)))
+        return { value: { status: 200, rev: entry.rev, folderId: entry.folderId, dropped: [] }, changed: false };
       throw refuse(409, "conflict", "the design was changed since", { rev: entry.rev });
     }
     const { rev, dropped } = await writeRevision(ctx, space, m, id, entry, content, entry);
-    return { value: { status: 200, rev, dropped }, changed: true };
+    return { value: { status: 200, rev, folderId: entry.folderId, dropped }, changed: true };
   });
   if (answer.dropped.length) await ctx.serial(`space:${space}`, () => dropVersions(ctx, space, id, answer.dropped));
-  reply(res, answer.status, { rev: answer.rev });
+  // the folder the design is kept in: none for a new design whose folder the space has not got (its device then knows the folder
+  // it sent is not the server's, and does not take the feed's "none" for a change made elsewhere)
+  reply(res, answer.status, { rev: answer.rev, folderId: answer.folderId });
 }
 
 /** The design with the details the manifest keeps for it, which win over what its content says. */

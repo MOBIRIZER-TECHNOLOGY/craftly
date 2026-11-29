@@ -28,4 +28,6 @@ export const common = {
   language: "Language",
   /** said after the language was changed, before the page loads again */
   languageSwitching: "Changing the language…",
+  /** the open design could not be saved, so the page was not loaded again in the other language */
+  languageNotSaved: "Craftly could not save your changes, so the language stays as it is. Try again, or download a project file first.",
 };

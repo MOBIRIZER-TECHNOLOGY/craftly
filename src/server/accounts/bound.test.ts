@@ -535,7 +535,7 @@ describe("a bound room left on the disk", () => {
   it("never overwrites a newer revision: opened again, the room is made from the space, and its copy is kept as a new design", async () => {
     const { b, owner, teamId, room, path } = await crashed();
     // a browser's sync: the room is not in memory, so the space takes the write
-    expect((await call(b, "PUT", path, { token: owner.token, body: { baseRev: 1, design: withX(5) } })).body).toEqual({ rev: 2 });
+    expect((await call(b, "PUT", path, { token: owner.token, body: { baseRev: 1, design: withX(5) } })).body).toMatchObject({ rev: 2 });
     expect((await openLive(b, owner.token, teamId)).body.room).toBe(room);
     const t = await member(b, room, owner.token, "owner");
     expect(xOf(t.welcome()!.design as never)).toBe(5);
@@ -549,7 +549,7 @@ describe("a bound room left on the disk", () => {
 
   it("joined straight by its id after its space moved on, writes its copy back as a new design, not over the newer revision", async () => {
     const { b, owner, teamId, room, path, rooms } = await crashed();
-    expect((await call(b, "PUT", path, { token: owner.token, body: { baseRev: 1, design: withX(5) } })).body).toEqual({ rev: 2 });
+    expect((await call(b, "PUT", path, { token: owner.token, body: { baseRev: 1, design: withX(5) } })).body).toMatchObject({ rev: 2 });
     const t = await member(b, room, owner.token, "owner");
     expect(xOf(t.welcome()!.design as never)).toBe(77);
     expect((await edit(t, moveA(88))).t).toBe("ack");

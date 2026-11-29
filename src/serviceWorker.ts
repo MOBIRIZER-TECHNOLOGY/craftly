@@ -97,8 +97,9 @@ export async function registerServiceWorker(url: string, options: RegisterOption
       window.clearTimeout(timer);
       reload();
     };
-    // a worker that another build replaced meanwhile is gone: the reload fetches the newest page from the network anyway
-    if (worker.state === "redundant") return replace();
+    // a worker that another build replaced meanwhile is gone: the reload fetches the newest page from the network anyway; one that
+    // has taken over already (Reload was pressed in another tab) has nothing left to wait for, and its change of controller is past
+    if (worker.state === "redundant" || worker.state === "activated") return replace();
     container.addEventListener("controllerchange", replace, { once: true });
     timer = window.setTimeout(replace, takeOverTimeoutMs);
     try {

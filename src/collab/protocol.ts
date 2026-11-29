@@ -102,6 +102,19 @@ export type ServerMsg =
  */
 export type TakenMsg = { t: "taken"; id: string; peer: number };
 
+/**
+ * Why the server closes a connection (with the code 4000) when the same client has joined on another one, and the last batch of
+ * that client that it applied: `replaced 12`. The browser gives up the batches at or below that number before it goes on under a
+ * name of its own, which would otherwise send them again as new (src/collab/live.ts). A server from before this says `replaced`
+ * alone, and a browser from before this reads only the code; neither needs the other to understand the number.
+ */
+export const replacedReason = (lastSeq: number): string => `replaced ${lastSeq}`;
+/** The last batch applied that a close reason of `replacedReason` names; null for none (a server from before this, or anything else). */
+export function appliedWhenReplaced(reason: unknown): number | null {
+  const match = typeof reason === "string" ? /^replaced (\d{1,15})$/.exec(reason) : null;
+  return match ? Number(match[1]) : null;
+}
+
 /** The most operations in one batch; one editor action makes a handful, pasting a page of a template a few hundred. */
 export const MAX_OPS_PER_BATCH = 10_000;
 /**

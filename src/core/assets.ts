@@ -405,6 +405,8 @@ export async function renameAsset(id: string, name: string): Promise<void> {
 
 export async function deleteAsset(id: string): Promise<void> {
   await dbDelete("assets", id);
+  // a lookup still reading it makes no address for it now (getAssetUrl checks that it is still the one asked for)
+  pendingUrls.delete(id);
   const url = urlCache.get(id);
   if (url) {
     URL.revokeObjectURL(url);
@@ -413,15 +415,33 @@ export async function deleteAsset(id: string): Promise<void> {
   emit();
 }
 
+/** getAssetUrl lookups still reading the asset: a second call for the same id waits for the first, so one object URL is made, not two (the extra one never revoked). */
+const pendingUrls = new Map<string, Promise<string | null>>();
+
 /** Object URL for an asset (cached for the life of the page). */
-export async function getAssetUrl(id: string): Promise<string | null> {
+export function getAssetUrl(id: string): Promise<string | null> {
   const hit = urlCache.get(id);
-  if (hit) return hit;
-  const asset = await getAsset(id);
-  if (!asset) return null;
-  const url = URL.createObjectURL(asset.blob);
-  urlCache.set(id, url);
-  return url;
+  if (hit) return Promise.resolve(hit);
+  const running = pendingUrls.get(id);
+  if (running) return running;
+  // (the lookup checks that it is still the one asked for, so it needs to know itself once it is running)
+  const self: { job?: Promise<string | null> } = {};
+  const job = (async () => {
+    try {
+      const asset = await getAsset(id);
+      // deleted while it was being read: no address that nothing would revoke
+      if (!asset || pendingUrls.get(id) !== self.job) return null;
+      const url = URL.createObjectURL(asset.blob);
+      urlCache.set(id, url);
+      return url;
+    } finally {
+      // settled: from now on the cache answers (or, for an asset that was not there, the next call looks again)
+      if (pendingUrls.get(id) === self.job) pendingUrls.delete(id);
+    }
+  })();
+  self.job = job;
+  pendingUrls.set(id, job);
+  return job;
 }
 
 export const assetSrc = (id: string) => `asset:${id}`;

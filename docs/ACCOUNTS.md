@@ -85,7 +85,7 @@ with `Retry-After`.
 | `POST /api/invites/redeem {code}` | joins a team |
 | `GET /api/spaces/:s/changes?since=&limit=500` | `{cursor, more, designs, folders, assets}` |
 | `GET /api/spaces/:s/designs/:id` | `{design, rev, thumbnail}` |
-| `PUT /api/spaces/:s/designs/:id {baseRev or null, design, thumbnail?}` | `{rev}`; 409 `conflict {rev}`, 409 `exists`, 409 `deleted`, 409 `live {room}` (step 14), 413 `quota` |
+| `PUT /api/spaces/:s/designs/:id {baseRev or null, design, thumbnail?}` | `{rev, folderId}` (the folder the server kept: null when that folder is not in the space); 409 `conflict {rev}`, 409 `exists`, 409 `deleted`, 409 `live {room}` (step 14), 413 `quota` |
 | `PATCH /api/spaces/:s/designs/:id/meta {title?, folderId?, starred?, trashedAt?}` | per field, last write wins, never a conflict |
 | `DELETE /api/spaces/:s/designs/:id` | a tombstone, kept 90 days |
 | `GET …/designs/:id/versions`, `POST …/designs/:id/restore {rev}` | revisions, and the named versions (`named`, newest first) |
@@ -445,7 +445,7 @@ another device stays on a device that kept its own copy, as a version of that de
 sets `space` and pushes with `baseRev: null`; a different design under that id on the server (409 `exists`) is pushed as a copy
 with a new id.
 
-**Signing out** sends what waits first. Offline, it offers to keep copies on the device as plain local designs; otherwise the
+**Signing out** sends what waits first (a design with a named version that has not reached the server counts as waiting). Offline, it offers to keep copies on the device as plain local designs; otherwise the
 account's designs are removed from the device (the default, for shared computers). Designs never moved into the account stay.
 
 ## Client

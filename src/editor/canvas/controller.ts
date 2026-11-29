@@ -34,7 +34,8 @@ import { stopPathEdit, startPathEdit, usePathEdit } from "./pathEditStore";
 import { cancelPen, finishPen, forgetPenCursor, hidePenCursor, penCursorShown, penDrag, penHover, penPress } from "./penTool";
 import { insertImageFiles, insertPayload, readDragPayload, DRAG_MIME } from "../insert";
 import { placeDraft } from "../comments/commentsStore";
-import { selectionFrame } from "./frame";
+import { reframeCrop } from "@/editor/panels/context/boxEdit";
+import { selectionFrame, worldBox } from "./frame";
 import { useGesture } from "./gestureStore";
 import { fingerSpan, pinchZoom, scrollToKeep } from "./pinch";
 import { angleToPointer, HANDLE_VEC, isCorner, resizeBox, scaleOf, type BoxLike, type Handle } from "./resize";
@@ -230,8 +231,10 @@ export function attachController(host: HTMLElement, scroller: HTMLElement): Cont
   const focusedGroup = (): GroupElement | null => {
     const s = st();
     const page = getActivePage(s);
-    const group = s.focusGroupId ? page?.elements.find((el) => el.id === s.focusGroupId) : null;
-    return group?.type === "group" ? group : null;
+    const group = s.focusGroupId && page ? ops.findElement(page, s.focusGroupId) : null;
+    if (group?.type !== "group") return null;
+    // a group inside another one: its children are in its own space, so it is given with its place on the page
+    return page!.elements.includes(group) ? group : { ...group, ...worldBox(page!, group.id)! };
   };
   const inSpace = (pt: Point, space?: GroupElement | null): Point => (space ? toLocalPoint(space, pt) : pt);
 
@@ -789,19 +792,16 @@ export function attachController(host: HTMLElement, scroller: HTMLElement): Cont
         el.radius = o.radius * ((sx + sy) / 2);
         return;
       }
-      // side handles crop: the picture keeps its size and position, the frame moves over it
-      const [hx, hy] = HANDLE_VEC[handle];
-      const imgX = o.crop.x * o.width;
-      const imgY = o.crop.y * o.height;
-      const imgW = o.crop.w * o.width;
-      const imgH = o.crop.h * o.height;
-      const bx = hx < 0 ? o.width - box.width : 0;
-      const by = hy < 0 ? o.height - box.height : 0;
+      // side handles crop: the picture keeps its size and position, the frame moves over it (where the new frame is in the old
+      // one, whichever edge stayed: with Alt both move), and the picture is zoomed just enough when it no longer covers the frame
+      const centre = toLocalPoint(o, boxCenter(box));
+      const bx = centre.x - box.width / 2;
+      const by = centre.y - box.height / 2;
       el.x = box.x;
       el.y = box.y;
       el.width = box.width;
       el.height = box.height;
-      el.crop = { x: (imgX - bx) / box.width, y: (imgY - by) / box.height, w: imgW / box.width, h: imgH / box.height };
+      el.crop = reframeCrop(o.crop, o.width, o.height, bx, by, box.width, box.height);
       return;
     }
     if (o.type === "group" && el.type === "group") {

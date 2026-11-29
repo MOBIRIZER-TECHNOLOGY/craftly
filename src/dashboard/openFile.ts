@@ -42,9 +42,12 @@ export async function importProjectAndOpen(file: File): Promise<void> {
 
 export async function importPptxAndOpen(file: File): Promise<void> {
   try {
-    const design = await importPptx(file);
+    const report = { pictures: 0 };
+    const design = await importPptx(file, report);
     await saveDesign(design);
     toast.success(m.dashboard.imported.done(design.title));
+    // pictures of a kind Craftly cannot open (EMF, WMF, TIFF ...) were left out of the design: said, not hidden
+    if (report.pictures) toast.info(m.exporting.pptxImport.picturesSkipped(report.pictures));
     navigate(designPath(design.id));
   } catch {
     toast.error(m.dashboard.importFailed.toast(m.dashboard.importFailed.notStored));

@@ -170,8 +170,11 @@ export class Room {
     return { seen: Object.fromEntries(this.seen), floor: this.floor };
   }
 
-  /** The last batch of a client that was applied; for a client the room has no entry for, the floor (see the top of this file). */
-  private lastOf(client: string): number {
+  /**
+   * The last batch of a client that was applied; for a client the room has no entry for, the floor (see the top of this file).
+   * The host tells a connection that was replaced this number when it closes it (protocol.ts, `replacedReason`).
+   */
+  lastOf(client: string): number {
     return this.lastSeq.get(client) ?? this.floor;
   }
 
@@ -405,6 +408,15 @@ export class Room {
       }
       // the others are sent the text it made, not the splice (protocol.ts, `TEXT`): every browser understands that, and it is the same
       const told = plainText(design, ops);
+      // ...and it is that message the others check, as strictly as a batch (protocol.ts, `parseServerMsg`): a splice that passes
+      // can make a text, or paragraphs of many pieces, longer than one message may carry. Were it kept, every other browser would
+      // end its session at that message, and every later welcome would be refused (`checkDesign`), so it is refused here.
+      // (What the element is as a whole was asked above, by `checkSets`, which asks it of an element a text change made.)
+      const unsendable = told === ops ? null : checkOps(told);
+      if (typeof unsendable === "string") {
+        refuse(unsendable);
+        continue;
+      }
       design = next;
       kept = this.remember(member.client, seq, kept);
       applied.push({ peer, ops });

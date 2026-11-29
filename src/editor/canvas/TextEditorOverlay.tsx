@@ -407,7 +407,19 @@ function TextEditor({ el, box }: { el: TextElement; box: { x: number; y: number;
       const sel = window.getSelection();
       if (!sel || !sel.rangeCount || !root.contains(sel.anchorNode)) return;
       lastRange.current = sel.getRangeAt(0).cloneRange();
-      const s = styleAt(sel.anchorNode, root, elRef.current, zoomRef.current);
+      let styleNode = sel.anchorNode;
+      if (!sel.isCollapsed && styleNode?.nodeType !== Node.TEXT_NODE) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let text = walker.nextNode();
+        while (text) {
+          if (lastRange.current.intersectsNode(text)) {
+            styleNode = text;
+            break;
+          }
+          text = walker.nextNode();
+        }
+      }
+      const s = styleAt(styleNode, root, elRef.current, zoomRef.current);
       const base = elRef.current;
       useTextSelectionStyle.getState().set({
         active: true,
@@ -499,6 +511,7 @@ function TextEditor({ el, box }: { el: TextElement; box: { x: number; y: number;
           reselect(made);
         }
         commit();
+        onSel();
         return true;
       },
     });
@@ -509,9 +522,10 @@ function TextEditor({ el, box }: { el: TextElement; box: { x: number; y: number;
       // discard text boxes that were left empty (not one that somebody else is typing in, in a shared design: it is theirs now)
       const text = root.textContent?.replace(/\u200b/g, "").trim() ?? "";
       if (!text && getActions().textHolder(id) === null) {
+        // on the page it is on, which is not the active one any more when another page was chosen while it was empty
         const s = useEditor.getState();
-        const page = getActivePage(s);
-        if (page && findElement(page, id)) getActions().deleteElements([id]);
+        const page = s.design?.pages.find((p) => findElement(p, id));
+        if (page) getActions().deleteElements([id], page.id);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

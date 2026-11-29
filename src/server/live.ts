@@ -37,7 +37,18 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { checkDesign, joinCredential, joinFeatures, MAX_KEY_LENGTH, type ClientMsg, type DeniedReason, type JoinMsg, type Role, type ServerMsg } from "@/collab/protocol";
+import {
+  checkDesign,
+  joinCredential,
+  joinFeatures,
+  MAX_KEY_LENGTH,
+  replacedReason,
+  type ClientMsg,
+  type DeniedReason,
+  type JoinMsg,
+  type Role,
+  type ServerMsg,
+} from "@/collab/protocol";
 import { cleanName } from "@/collab/presence";
 import { DesignTooLarge, Room, type Peer } from "@/collab/room";
 import type { Design } from "@/core/types";
@@ -1587,7 +1598,8 @@ export function createLiveServer(options: LiveServerOptions): LiveServer {
       // what the browser understands beyond what every version does (a join from before features names none)
       for (const old of l.room.join(peer, msg.client, role, joinFeatures(msg), name)) {
         const other = peerSockets.get(old);
-        if (other && other !== ws) other.close(4000, "replaced");
+        // (with the last batch of this client that was applied: that browser gives those up before it goes on under a new name)
+        if (other && other !== ws) other.close(4000, replacedReason(l.room.lastOf(msg.client)));
       }
       peerSockets.set(peer, ws);
       return true;

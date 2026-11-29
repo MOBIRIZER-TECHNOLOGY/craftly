@@ -142,9 +142,21 @@ export class Session {
 
   /**
    * Goes on under another name. The batches that wait keep their numbers and are sent again under the new name, of which the
-   * server has seen none, so nothing that was not confirmed is lost.
+   * server has seen none, so nothing that was not confirmed is lost. `applied`, when the server said it (the close of a connection
+   * that was replaced, protocol.ts `replacedReason`), is the last batch under the old name that it applied: those are given up
+   * first, since a change to the characters of a text applied twice would put its letters in twice. They are in the design the
+   * next welcome brings; until then they are taken for confirmed, so that what is shown does not change. Without it (a server
+   * from before this) everything that waits goes again, as before.
    */
-  rename(client: string): void {
+  rename(client: string, applied: number | null = null): void {
+    if (applied !== null) {
+      const done = this.queue.filter((b) => b.seq <= applied);
+      if (done.length) {
+        if (this.server) this.server = done.reduce((d, b) => applyOps(d, b.ops), this.server);
+        this.queue = this.queue.filter((b) => b.seq > applied);
+        this.shown = null;
+      }
+    }
     this.opts = { ...this.opts, client };
     this.sent = 0;
     this.persist();

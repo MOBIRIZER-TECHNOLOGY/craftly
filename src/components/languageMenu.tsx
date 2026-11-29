@@ -22,7 +22,9 @@ export function languageMenuEntry({ beforeSwitch }: { beforeSwitch?: () => void 
         if (l.code === lang) return;
         toast.info(m.common.languageSwitching);
         beforeSwitch?.();
-        void switchLanguage(l.code);
+        void switchLanguage(l.code).then((result) => {
+          if (result === "unsaved") toast.error(m.common.languageNotSaved);
+        });
       },
     })),
   };

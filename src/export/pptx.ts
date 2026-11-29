@@ -11,7 +11,7 @@
  */
 
 import type { PageTransition } from "@/core/types";
-import { pptxObjectLinks, pptxObjectXml, type PptxObject } from "./pptxObjects";
+import { pptxObjectLinks, pptxObjectXml, type PptxObject, type PptxScale } from "./pptxObjects";
 
 export interface PptxSlide {
   /** the picture of the page */
@@ -95,7 +95,7 @@ export function slideSize(width: number, height: number): { cx: number; cy: numb
 }
 
 const rels = (items: Array<[id: string, type: string, target: string, mode?: string]>): string =>
-  `${HEAD}<Relationships xmlns="${PKG_REL}">${items.map(([id, type, target, mode]) => `<Relationship Id="${id}" Type="${type}" Target="${target}"${mode ? ` TargetMode="${mode}"` : ""}/>`).join("")}</Relationships>`;
+  `${HEAD}<Relationships xmlns="${PKG_REL}">${items.map(([id, type, target, mode]) => `<Relationship Id="${id}" Type="${type}" Target="${xmlText(target)}"${mode ? ` TargetMode="${mode}"` : ""}/>`).join("")}</Relationships>`;
 
 /** The empty group every tree of shapes begins with. */
 const TREE_HEAD =
@@ -154,7 +154,7 @@ function transitionXml(transition?: PageTransition): string {
   return `<p:transition spd="${speed}">${body}</p:transition>`;
 }
 
-function slideXml(slide: PptxSlide, index: number, cx: number, cy: number): string {
+function slideXml(slide: PptxSlide, index: number, cx: number, cy: number, emu: PptxScale): string {
   const name = slide.name?.trim();
   const alt = slide.alt?.trim();
   const objects = slide.objects ?? [];
@@ -164,7 +164,7 @@ function slideXml(slide: PptxSlide, index: number, cx: number, cy: number): stri
     '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>' +
     '<p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
     `<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>` +
-    objects.map((object, i) => pptxObjectXml(object, i + 10, EMU_PER_PX, `rId${100 + i}`)).join("") +
+    objects.map((object, i) => pptxObjectXml(object, i + 10, emu, `rId${100 + i}`)).join("") +
     `</p:spTree></p:cSld>${transitionXml(slide.transition)}${MASTER_MAP}</p:sld>`
   );
 }
@@ -210,6 +210,8 @@ export function buildPptxParts(input: PptxInput): PptxPart[] {
   if (!input.slides.length) throw new RangeError("A presentation needs at least one slide");
   const encoder = new TextEncoder();
   const { cx, cy } = slideSize(input.width, input.height);
+  // a page PowerPoint cannot take at its size is scaled into the slide, and the objects on it with it
+  const emu: PptxScale = { x: cx / Math.max(1, input.width), y: cy / Math.max(1, input.height) };
   const count = input.slides.length;
   /** the notes of each slide, when the file holds notes and the slide has some */
   const notes = input.slides.map((slide) => (input.notes ? (slide.notes ?? "").trim() : ""));
@@ -299,7 +301,7 @@ export function buildPptxParts(input: PptxInput): PptxPart[] {
   input.slides.forEach((slide, i) => {
     const n = i + 1;
     const media = `image${n}.${extension(slide)}`;
-    add(`ppt/slides/slide${n}.xml`, slideXml(slide, i, cx, cy));
+    add(`ppt/slides/slide${n}.xml`, slideXml(slide, i, cx, cy, emu));
     add(
       `ppt/slides/_rels/slide${n}.xml.rels`,
       rels([

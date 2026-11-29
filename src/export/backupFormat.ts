@@ -363,7 +363,15 @@ export interface LocalLibrary {
   fonts?: ReadonlySet<string>;
   /** the brand kit this browser stored; undefined when it never customised one */
   brandKit: BrandKit | undefined;
+  /**
+   * The backed up designs an earlier restore brought back as a copy that is still here (`restoredCopyKey`): restoring the same
+   * backup again does not copy them once more. A library without any may leave it out.
+   */
+  copied?: ReadonlySet<string>;
 }
+
+/** What a copy made by a restore remembers it came from: the backed up design's id and when it was saved. */
+export const restoredCopyKey = (incoming: { id: string; updatedAt: number }) => `${incoming.id}@${incoming.updatedAt}`;
 
 export type DesignAction = "add" | "same" | "copy";
 
@@ -371,13 +379,20 @@ export type DesignAction = "add" | "same" | "copy";
  * add   the design is not here: it comes back under its own id
  * same  it is here and has not been edited since the backup: nothing to do
  * copy  it is here but differs (edited since, or the backup is the older state): the backup's version comes back
- *       as a second design, so neither is lost
+ *       as a second design, so neither is lost; "same" instead when an earlier restore already made that copy (`copied`)
  */
-export function designAction(local: ReadonlyMap<string, number>, incoming: { id: string; updatedAt: number }): DesignAction {
+export function designAction(local: ReadonlyMap<string, number>, incoming: { id: string; updatedAt: number }, copied?: ReadonlySet<string>): DesignAction {
   const there = local.get(incoming.id);
   if (there === undefined) return "add";
-  return there === incoming.updatedAt ? "same" : "copy";
+  if (there === incoming.updatedAt) return "same";
+  return copied?.has(restoredCopyKey(incoming)) ? "same" : "copy";
 }
+
+/** Whether the backed up design is here under its own id once restored (its saved versions come back with it). */
+export const keepsOwnId = (local: ReadonlyMap<string, number>, incoming: { id: string; updatedAt: number }): boolean => {
+  const there = local.get(incoming.id);
+  return there === undefined || there === incoming.updatedAt;
+};
 
 export type BrandKitAction = "restore" | "merge" | "none";
 
@@ -438,9 +453,8 @@ export function planRestore(manifest: BackupManifest, local: LocalLibrary): Rest
   const designs = { add: 0, same: 0, copy: 0 };
   const keepsId = new Set<string>();
   for (const d of manifest.designs) {
-    const action = designAction(local.designs, d);
-    designs[action]++;
-    if (action !== "copy") keepsId.add(d.id);
+    designs[designAction(local.designs, d, local.copied)]++;
+    if (keepsOwnId(local.designs, d)) keepsId.add(d.id);
   }
   const uploadsAdd = manifest.uploads.filter((u) => !local.uploads.has(u.id)).length;
   const foldersAdd = manifest.folders.filter((f) => !local.folders.has(f.id)).length;

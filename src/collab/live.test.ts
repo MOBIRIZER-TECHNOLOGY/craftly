@@ -3,10 +3,11 @@
  * connection is lost, with time and the socket made up so that the waits can be checked exactly.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDesign, createPage, createShape } from "@/core/factory";
-import type { Design } from "@/core/types";
+import { createDesign, createPage, createShape, createText } from "@/core/factory";
+import type { Design, TextElement } from "@/core/types";
 import { Live, PermanentSendError, type LiveStatus, type SocketLike } from "./live";
-import type { ClientMsg, ServerMsg } from "./protocol";
+import { applyOps } from "./ops";
+import { TEXT, type ClientMsg, type ServerMsg } from "./protocol";
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -33,9 +34,9 @@ class FakeSocket implements SocketLike {
   say(msg: ServerMsg | string) {
     this.onmessage?.({ data: typeof msg === "string" ? msg : JSON.stringify(msg) });
   }
-  lose(code?: number) {
+  lose(code?: number, reason = "") {
     this.readyState = 3;
-    this.onclose?.({ code });
+    this.onclose?.({ code, reason });
   }
 }
 
@@ -295,6 +296,8 @@ describe("an edit that has to be prepared before it is sent (its images are uplo
 });
 
 describe("another tab with the same name (a duplicated tab copies what a reload keeps)", () => {
+  const opsSent = (socket: FakeSocket) => (socket.sent.filter((m) => m.t === "ops") as Array<Extract<ClientMsg, { t: "ops" }>>).map((m) => m.seq);
+
   it("takes another name when the server says another connection took its place, and sends what was not confirmed under that name", async () => {
     const kept: Array<{ client: string; seqs: number[] }> = [];
     const live = make({ onOutbox: (outbox) => kept.push({ client: outbox.client, seqs: outbox.queue.map((b) => b.seq) }) });
@@ -313,6 +316,61 @@ describe("another tab with the same name (a duplicated tab copies what a reload 
     last().say(welcome());
     expect(last().sent.at(-1)).toMatchObject({ t: "ops", seq: 1, ops: [{ k: "design", set: { title: "Renamed" } }] });
     expect(live.session.pending).toBe(1);
+  });
+
+  it("does not send again under the new name what the server says it applied: letters typed are not put in twice", () => {
+    const words = (d: Design | null) => (d!.pages[0].elements.find((e) => e.id === "t") as TextElement).paragraphs.map((p) => p.runs.map((r) => r.text).join("")).join("\n");
+    const typed = (d: Design, text: string): Design => ({
+      ...d,
+      pages: d.pages.map((p) => ({ ...p, elements: p.elements.map((e) => (e.id === "t" ? { ...e, paragraphs: [{ runs: [{ text }] }] } : e)) })),
+    });
+    const withText = (text: string): Design => {
+      const d = base();
+      return { ...d, pages: [{ ...d.pages[0], elements: [...d.pages[0].elements, createText({ id: "t", text })] }] };
+    };
+    const live = make({ features: [TEXT] });
+    live.start();
+    last().open();
+    last().say({ t: "welcome", role: "edit", rev: 0, lastSeq: 0, design: withText("Hello"), features: [TEXT] });
+    const d0 = live.design!;
+    const d1 = typed(d0, "Hello!");
+    live.edit(d0, d1);
+    live.edit(d1, typed(d1, "Hello!?"));
+    expect(opsSent(last())).toEqual([1, 2]);
+    expect(
+      last()
+        .sent.filter((m) => m.t === "ops")
+        .flatMap((m) => (m.t === "ops" ? m.ops.map((op) => op.k) : [])),
+    ).toEqual(["el.text", "el.text"]);
+    // the server applied the first and not the second when the other tab took this one's place; neither acknowledgement came
+    last().lose(4000, "replaced 1");
+    expect(words(live.design)).toBe("Hello!?"); // nothing that was typed goes away meanwhile
+    vi.advanceTimersByTime(500);
+    last().open();
+    const atServer = withText("Hello!");
+    last().say({ t: "welcome", role: "edit", rev: 1, lastSeq: 0, design: atServer, features: [TEXT] });
+    const resent = last().sent.filter((m): m is Extract<ClientMsg, { t: "ops" }> => m.t === "ops");
+    expect(resent.map((m) => m.seq)).toEqual([2]); // the second alone (a number the new name has not used: a gap is fine)
+    expect(live.session.pending).toBe(1);
+    // what the server makes of it: the "!" once (sent again, the first splice would have put it in a second time)
+    expect(words(applyOps(atServer, resent[0].ops))).toBe("Hello!?");
+    expect(words(live.design)).toBe("Hello!?");
+  });
+
+  it("sends everything that waits again under the new name when the server does not say what it applied (a server from before this)", () => {
+    const live = make();
+    live.start();
+    last().open();
+    last().say(welcome());
+    const d0 = live.design!;
+    const d1 = { ...d0, title: "One" };
+    live.edit(d0, d1);
+    live.edit(d1, { ...d1, title: "Two" });
+    last().lose(4000, "replaced");
+    vi.advanceTimersByTime(500);
+    last().open();
+    last().say(welcome());
+    expect(opsSent(last())).toEqual([1, 2]);
   });
 });
 

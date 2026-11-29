@@ -24,8 +24,14 @@ export function useRoute(): Route {
   useEffect(() => {
     let current = window.location.hash;
     let pending = 0;
+    /** the question whether to leave the editor is open: another Back or link meanwhile is put back, and the question stays the one */
+    let asking = false;
     const on = async () => {
       const next = window.location.hash;
+      if (asking) {
+        if (next !== current) window.history.replaceState(null, "", current);
+        return;
+      }
       const request = ++pending;
       if (next === current) return;
       if (current.startsWith("#/design/") && (await settleSaves(6000, true)) !== "saved") {
@@ -34,12 +40,15 @@ export function useRoute(): Route {
         // the one before for Back) keeps its place in the history
         window.history.replaceState(null, "", current);
         const { confirm } = await import("@/ui");
+        asking = true;
         const discard = await confirm({
           title: m.app.leaveEditor.title,
           message: m.app.leaveEditor.message,
           confirmLabel: m.app.leaveEditor.leave,
           cancelLabel: m.app.leaveEditor.stay,
           danger: true,
+        }).finally(() => {
+          asking = false;
         });
         if (request !== pending || !discard) return;
         // that entry gets its own address back, in place: setting the hash would push a new entry after it, so that Back from

@@ -283,10 +283,11 @@ export async function renameFolder(id: string, name: string): Promise<void> {
   emit();
 }
 
-/** Deleting a folder moves its designs back to the top level. */
+/** Deleting a folder moves its designs, and the folders in it (with what they hold), back to the top level. */
 export async function deleteFolder(id: string): Promise<void> {
   const designs = await listDesigns();
   for (const d of designs) if (d.folderId === id) await updateSummary(d.id, { folderId: null });
+  for (const f of await dbGetAll<Folder>("folders")) if (f.parentId === id) await dbPut("folders", { ...f, parentId: null });
   await dbDelete("folders", id);
   emit();
 }
@@ -356,11 +357,21 @@ export async function saveVersion(design: Design, label?: string, revision?: str
     const versions = tx.objectStore("versions");
     const records = await wrap<VersionRecord[]>(versions.getAll());
     const recent = records.filter((v) => v.designId === design.id && !v.name).sort((a, b) => b.createdAt - a.createdAt);
-    const now = Date.now();
-    const id = `${design.id}:${now}`;
+    const { id, at: now } = freeVersionId(records, design.id);
     versions.put({ id, designId: design.id, createdAt: now, label, design });
     for (const stale of recent.filter((record) => record.id !== id).slice(MAX_VERSIONS - 1)) versions.delete(stale.id);
   });
+}
+
+/**
+ * The id of a new version, "<design id>:<ms>" (the backup reads the time after the last colon): a millisecond later than now for
+ * as long as a version of that time is there, so two versions made in the same millisecond do not write over each other.
+ */
+function freeVersionId(records: VersionRecord[], designId: string): { id: string; at: number } {
+  const taken = new Set(records.map((v) => v.id));
+  let at = Date.now();
+  while (taken.has(`${designId}:${at}`)) at++;
+  return { id: `${designId}:${at}`, at };
 }
 
 const namedCount = (records: VersionRecord[], designId: string) => records.filter((v) => v.designId === designId && v.name).length;
@@ -373,9 +384,10 @@ export async function nameVersion(design: Design, name: string, shareId?: string
   let made: VersionRecord | null = null;
   await writeTransaction(["versions"], async (tx) => {
     const versions = tx.objectStore("versions");
-    if (namedCount(await wrap<VersionRecord[]>(versions.getAll()), design.id) >= MAX_NAMED) throw new TooManyNamed();
-    const now = Date.now();
-    made = { id: `${design.id}:${now}`, designId: design.id, createdAt: now, name, ...(shareId ? { share: { id: shareId, sent: false } } : {}), design };
+    const records = await wrap<VersionRecord[]>(versions.getAll());
+    if (namedCount(records, design.id) >= MAX_NAMED) throw new TooManyNamed();
+    const { id, at: now } = freeVersionId(records, design.id);
+    made = { id, designId: design.id, createdAt: now, name, ...(shareId ? { share: { id: shareId, sent: false } } : {}), design };
     versions.put(made);
   });
   return made!;

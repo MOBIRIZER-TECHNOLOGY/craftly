@@ -66,10 +66,24 @@ describe("lookup", () => {
 
 describe("removing and patching", () => {
   it("removes elements from any list and ignores unknown ids", () => {
-    const page = pageOf(rect("a", 0, 0), createGroup([rect("b", 0, 0)], { id: "g" }));
+    const page = pageOf(rect("a", 0, 0), createGroup([rect("b", 0, 0), rect("b2", 0, 0)], { id: "g" }));
     const removed = removeElements(page, ["a", "b", "nope"]);
     expect(removed.map((e) => e.id)).toEqual(["a", "b"]);
     expect(ids(page)).toEqual(["g"]);
+  });
+
+  it("removes a group whose last child went, and an outer group left empty by it", () => {
+    const inner = createGroup([rect("c", 0, 0)], { id: "inner" });
+    const page = pageOf(rect("a", 0, 0), createGroup([rect("b", 0, 0), rect("b2", 0, 0)], { id: "g" }), createGroup([inner], { id: "outer" }));
+    removeElements(page, ["b", "b2", "c"]);
+    expect(ids(page)).toEqual(["a"]);
+  });
+
+  it("keeps a group that still has a child", () => {
+    const page = pageOf(createGroup([rect("b", 0, 0), rect("b2", 0, 0)], { id: "g" }));
+    removeElements(page, ["b"]);
+    expect(ids(page)).toEqual(["g"]);
+    expect((page.elements[0] as GroupElement).children.map((e) => e.id)).toEqual(["b2"]);
   });
 
   it("applies a patch object or a function and skips unknown ids", () => {

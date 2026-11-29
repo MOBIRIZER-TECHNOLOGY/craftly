@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { Live, type SocketLike } from "@/collab/live";
 import { designsEqual } from "@/collab/ops";
-import type { ClientMsg, ServerMsg } from "@/collab/protocol";
+import { appliedWhenReplaced, type ClientMsg, type ServerMsg } from "@/collab/protocol";
 import { createDesign, createPage, createShape, solid } from "@/core/factory";
 import type { Design } from "@/core/types";
 import { whole } from "@/test/wholeElement";
@@ -92,11 +92,15 @@ function raw(b: Booted, room: string, key: string, address = `${b.ws}?room=${enc
   sockets.push(ws);
   const heard: ServerMsg[] = [];
   let closed: number | null = null;
+  let reason = "";
   ws.on("message", (d) => heard.push(JSON.parse(d.toString()) as ServerMsg));
-  ws.on("close", (code) => (closed = code));
+  ws.on("close", (code, why) => {
+    closed = code;
+    reason = why.toString();
+  });
   const opened = new Promise<void>((resolve) => ws.on("open", () => resolve()));
   const say = (m: unknown) => ws.send(typeof m === "string" ? m : JSON.stringify(m));
-  return { ws, heard, opened, closed: () => closed, say, join: (client: string) => say({ t: "join", client, key }) };
+  return { ws, heard, opened, closed: () => closed, reason: () => reason, say, join: (client: string) => say({ t: "join", client, key }) };
 }
 
 /** The bytes a PNG begins with: the server looks inside a picture (pictureProblem), so a test's picture starts as one does. */
@@ -408,6 +412,25 @@ describe("editing together", () => {
     second.join("same-client");
     await until("the old one to be closed", () => first.closed() === 4000);
     await until("the second welcome", () => second.heard.some((m) => m.t === "welcome"));
+    expect(first.reason()).toBe("replaced 0"); // nothing of this client was applied
+  });
+
+  it("tells the connection it closes for another the last batch of that client that it applied, which that browser does not send again", async () => {
+    const b = await boot();
+    const made = await makeRoom(b);
+    const first = raw(b, made.room, made.editKey);
+    await first.opened;
+    first.join("same-client");
+    await until("the first welcome", () => first.heard.some((m) => m.t === "welcome"));
+    first.say({ t: "ops", seq: 1, ops: [{ k: "design", set: { title: "One" } }] } satisfies ClientMsg);
+    first.say({ t: "ops", seq: 2, ops: [{ k: "design", set: { title: "Two" } }] } satisfies ClientMsg);
+    await until("both acknowledged", () => first.heard.filter((m) => m.t === "ack").length === 2);
+    const second = raw(b, made.room, made.editKey);
+    await second.opened;
+    second.join("same-client");
+    await until("the old one to be closed", () => first.closed() === 4000);
+    expect(first.reason()).toBe("replaced 2");
+    expect(appliedWhenReplaced(first.reason())).toBe(2);
   });
 
   it("does not let two tabs that start under one name take each other's place for good: both stay, and the changes of both arrive", async () => {

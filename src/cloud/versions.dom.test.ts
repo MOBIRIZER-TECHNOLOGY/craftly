@@ -11,8 +11,10 @@ import { dbPut } from "@/core/persistence";
 import type { Design } from "@/core/types";
 import { boot, call, closeAll, PASSWORD, PNG, signUp, type Booted } from "@/server/accounts/testServer";
 import { wipeDatabase } from "@/test/logicDb";
+import { signOutAccount } from "./account";
+import { holdLock, SYNC_LOCK } from "./locks";
 import { saveSession, type CloudSession } from "./state";
-import { stopSync, syncOnce } from "./sync";
+import { countWaiting, stopSync, syncOnce, waitingDesigns } from "./sync";
 import { canWrite, deleteShared, listShared, newShareId, openShared, renameShared, shareNow, sharedPlace } from "./versions";
 
 let b: Booted;
@@ -124,6 +126,23 @@ describe("a named version of a design of the account", () => {
     const [kept] = await listVersions(design.id);
     expect(kept).toMatchObject({ id: record.id, name: "Too late" });
     expect(kept.share).toBeUndefined();
+  });
+
+  it("named offline waits to be sent, and signing out keeps it and its design on this device", async () => {
+    const design = await local("Named offline");
+    await run();
+    const record = await nameVersion(design, "Before the meeting", newShareId());
+    expect(await countWaiting()).toBe(1);
+    expect(await waitingDesigns()).toEqual(new Set([design.id]));
+    // another tab syncs, so nothing is sent before signing out
+    const release = holdLock(SYNC_LOCK);
+    try {
+      expect(await signOutAccount({ keepCopies: false })).toEqual({ kept: 1 });
+    } finally {
+      release();
+    }
+    expect((await getSummary(design.id))?.space).toBeUndefined();
+    expect((await listVersions(design.id)).map((v) => v.id)).toEqual([record.id]);
   });
 
   it("is not sent, nor are the app's own versions", async () => {

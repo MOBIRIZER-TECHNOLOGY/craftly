@@ -5,6 +5,7 @@ import { getAsset, listAssets, subscribeAssets } from "@/core/assets";
 import { createDesign, createImage, createPage, createText } from "@/core/factory";
 import {
   createFolder,
+  deleteForever,
   getDesign,
   getStoredBrandKit,
   getSummary,
@@ -530,6 +531,28 @@ describe("restoreBackup", () => {
     expect((await getDesign(copy.id))?.id).toBe(copy.id);
     expect(await listVersions(copy.id)).toEqual([]);
     expect(await listVersions("d_poster")).toHaveLength(2);
+  });
+
+  it("does not copy a design again when the same backup is restored again, and copies it once more after the copy was deleted for good", async () => {
+    await seed();
+    const { blob } = await createBackup({ now: NOW });
+    await saveDesign(poster({ id: "d_poster", title: "Poster v2", updatedAt: 9999 }));
+    expect((await restoreBackup(blob)).designs.copied).toBe(1);
+
+    const { plan } = await inspectBackup(blob);
+    expect(plan.designs).toEqual({ add: 0, same: 3, copy: 0 });
+    expect(plan.versions.add).toBe(0);
+    expect(plan.nothingNew).toBe(true);
+    const again = await restoreBackup(blob);
+    expect(again.designs).toEqual({ added: 0, copied: 0, same: 3, damaged: 0 });
+    expect(again.versions.added).toBe(0);
+    const copies = (await listDesigns()).filter((d) => d.title === "Poster (restored)");
+    expect(copies).toHaveLength(1);
+
+    await deleteForever(copies[0].id);
+    expect((await inspectBackup(blob)).plan.designs.copy).toBe(1);
+    expect((await restoreBackup(blob)).designs.copied).toBe(1);
+    expect((await listDesigns()).filter((d) => d.title === "Poster (restored)")).toHaveLength(1);
   });
 
   it("gives a design its folder back only when that folder comes back too", async () => {

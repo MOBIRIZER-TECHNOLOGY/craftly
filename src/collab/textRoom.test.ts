@@ -326,3 +326,64 @@ describe("a splice that comes from outside", () => {
     expect(parseServerMsg({ t: "taken", id: "t", peer: -1 })).toMatch(/a text and a person/);
   });
 });
+
+describe("a splice whose text, as the others are told it, is more than one message may carry", () => {
+  const splice = (base: string, ins: Record<string, unknown>[]) => ({ k: "el.text", page: "p", id: "t", base, at: 1, del: 0, ins }) as unknown as Op;
+  /** a room, an editor who sends by hand, and a browser that merges and one that does not, both in the room */
+  const setUp = (design: Design) => {
+    const room = new Room(design);
+    const heard: ServerMsg[] = [];
+    const editor: Peer = { send: (m) => heard.push(overTheWire(m)) };
+    room.join(editor, "x", "edit", { text: true });
+    const merges = new Browser(room, "a");
+    const older = new Browser(room, "b", []);
+    return { room, heard, editor, merges, older };
+  };
+  const stillThere = (room: Room, ...browsers: Browser[]) => {
+    for (const b of browsers) {
+      b.hear();
+      expect(b.session.status).toBe("live");
+    }
+    // whoever comes now is welcomed with a design that a browser takes
+    expect(parseServerMsg(overTheWire({ t: "welcome", role: "edit", rev: room.rev, lastSeq: 0, design: room.design }))).toMatchObject({ t: "welcome" });
+    const late = new Browser(room, "late");
+    expect(late.session.status).toBe("live");
+  };
+
+  it("of a text longer than a text may be, made by two splices that are each within it, is refused at the second", () => {
+    const { room, heard, editor, merges, older } = setUp(start());
+    const more = "a".repeat(600_000);
+    void room.receive(editor, { t: "ops", seq: 1, ops: [splice(`${MARK}Hello world`, [{ text: more }])] });
+    expect(heard.at(-1)).toEqual({ t: "ack", seq: 1, rev: 1 });
+    void room.receive(editor, { t: "ops", seq: 2, ops: [splice(`${MARK}H${more}ello world`, [{ text: more }])] });
+    expect(heard.at(-1)).toMatchObject({ t: "rejected", seq: 2, reason: expect.stringMatching(/too long/) });
+    expect(room.rev).toBe(1);
+    expect(wordsOf(room.design)).toHaveLength(600_011);
+    stillThere(room, merges, older);
+    expect(wordsOf(merges.session.design)).toHaveLength(600_011);
+  });
+
+  it("of paragraphs of more pieces than one message may carry, each piece within the limits, is refused", () => {
+    // a text styled letter by letter: 4 paragraphs of 30,000 pieces, each of three values (itself, its text, its style)
+    const styled = start();
+    const pieces = (n: number) => Array.from({ length: n }, (_, i) => (i % 2 ? { text: "x", bold: true } : { text: "y", italic: true }));
+    const el = styled.pages[0].elements[0] as TextElement;
+    styled.pages[0].elements[0] = { ...el, paragraphs: Array.from({ length: 4 }, () => ({ runs: pieces(30_000) })) };
+    const { room, heard, editor, merges, older } = setUp(styled);
+    const before = room.design;
+    void room.receive(editor, { t: "ops", seq: 1, ops: [splice(MARK, [{ text: "!" }])] });
+    expect(heard.at(-1)).toMatchObject({ t: "rejected", seq: 1, reason: expect.stringMatching(/more content than one batch may carry/) });
+    expect(room.design).toBe(before);
+    expect(room.rev).toBe(0);
+    stillThere(room, merges, older);
+  });
+
+  it("is passed on as before when what it makes is within the limits", () => {
+    const { room, heard, editor, merges } = setUp(start());
+    void room.receive(editor, { t: "ops", seq: 1, ops: [splice(`${MARK}Hello world`, [{ text: "a".repeat(400_000) }])] });
+    expect(heard.at(-1)).toEqual({ t: "ack", seq: 1, rev: 1 });
+    merges.hear();
+    expect(merges.session.status).toBe("live");
+    expect(wordsOf(merges.session.design)).toHaveLength(400_011);
+  });
+});

@@ -258,7 +258,8 @@ export interface EditorActions {
   /** Changes a sound of the design; `coalesce` makes a drag one step of undo. */
   updateAudioTrack(id: ID, recipe: (track: AudioTrack) => void, opts?: UpdateOptions): void;
   removeAudioTrack(id: ID): void;
-  deleteElements(ids?: ID[]): void;
+  /** Deletes elements (the selection by default) of the active page, or of `pageId`. */
+  deleteElements(ids?: ID[], pageId?: ID): void;
   duplicateSelection(): void;
   groupSelection(): void;
   ungroupSelection(): void;
@@ -404,6 +405,8 @@ const NARROW_PAD_SHARE = 0.06;
 export function pageMarginX(viewW: number): number {
   return viewW < NARROW_VIEWPORT ? viewW * NARROW_PAD_SHARE : FIT_PAD_X;
 }
+
+const sameIds = (x: readonly ID[], y: readonly ID[]): boolean => x.length === y.length && x.every((id, i) => id === y[i]);
 
 function fitZoomFor(design: Design, vw: number, vh: number, mode: "fit" | "fill", stripH: number): number {
   const padX = pageMarginX(vw);
@@ -575,8 +578,7 @@ export const useEditor = create<EditorState>()((set, get) => {
     const fitted = produce(normalized, (d) => {
       if (txnDepth > 0 || !s.focusGroupId) return;
       const page = pageOf(d, s.activePageId);
-      const group = page?.elements.find((el) => el.id === s.focusGroupId && el.type === "group");
-      if (group?.type === "group") ops.fitGroup(group);
+      if (page) ops.fitGroupAndAncestors(page as Page, s.focusGroupId);
     });
     let next = settleComments(base, reflowLines(fitted, base));
     next = produce(next, (d) => {
@@ -802,13 +804,18 @@ export const useEditor = create<EditorState>()((set, get) => {
     },
     replaceDesign(design) {
       // used by version restore: keeps history, swaps the content
-      commit((d) => {
-        d.pages = cloneDeep(design.pages) as Draft<Design>["pages"];
-        d.width = design.width;
-        d.height = design.height;
-      });
+      commit((d) => ops.restoreContent(d as Design, design));
       const s = get();
-      set({ activePageId: s.design!.pages[0].id, selection: [] });
+      const zoom = s.design ? recalcZoom(s.design, s.zoomMode) : null;
+      set({
+        activePageId: s.design!.pages[0].id,
+        selection: [],
+        focusGroupId: null,
+        editingTextId: null,
+        croppingId: null,
+        hoverId: null,
+        ...(zoom ? { zoom } : {}),
+      });
     },
 
     /* ---------------- pages ---------------- */
@@ -909,7 +916,7 @@ export const useEditor = create<EditorState>()((set, get) => {
           if (!cur) return;
           el.animation = { ...el.animation, [phase]: { ...cur, ...patch } };
         },
-        { coalesce: `anim:${phase}:${Object.keys(patch).join(",")}` },
+        { coalesce: `anim:${phase}:${Object.keys(patch).join(",")}:${ids.join(",")}` },
       );
     },
     setPageAnimation(presetId, pageId) {
@@ -1045,13 +1052,16 @@ export const useEditor = create<EditorState>()((set, get) => {
         else delete d.audio;
       });
     },
-    deleteElements(ids) {
+    deleteElements(ids, pageId) {
       const target = ids ?? get().selection;
       if (!target.length) return;
-      withActivePage((page) => {
+      const on = pageId ?? get().activePageId;
+      commit((d) => {
+        const page = d.pages.find((p) => p.id === on) as Page | undefined;
+        if (!page) return;
         ops.removeElements(
-          page as Page,
-          target.filter((id) => !ops.findElement(page as Page, id)?.locked),
+          page,
+          target.filter((id) => !ops.findElement(page, id)?.locked),
         );
       });
       set((s) => ({
@@ -1120,7 +1130,7 @@ export const useEditor = create<EditorState>()((set, get) => {
     nudge(dx, dy) {
       const ids = get().selection;
       if (!ids.length) return;
-      withActivePage((page) => ops.moveBy(page as Page, ids, dx, dy), { coalesce: "nudge" });
+      withActivePage((page) => ops.moveBy(page as Page, ids, dx, dy), { coalesce: `nudge:${ids.join(",")}` });
     },
     moveToIndex(id, index) {
       withActivePage((page) => ops.moveToIndex(page as Page, id, index));
@@ -1186,6 +1196,7 @@ export const useEditor = create<EditorState>()((set, get) => {
       const s = get();
       const valid = sanitizeSelection(s.design, s.activePageId, ids);
       const next = opts?.additive ? Array.from(new Set([...s.selection, ...valid])) : valid;
+      if (!sameIds(next, s.selection)) lastCoalesce = null;
       set({
         selection: next,
         editingTextId: next.length === 1 && next[0] === s.editingTextId ? s.editingTextId : null,
@@ -1194,6 +1205,7 @@ export const useEditor = create<EditorState>()((set, get) => {
     },
     toggleSelect(id) {
       const s = get();
+      lastCoalesce = null;
       set({ selection: s.selection.includes(id) ? s.selection.filter((x) => x !== id) : [...s.selection, id], editingTextId: null, croppingId: null });
     },
     selectAll() {
@@ -1204,6 +1216,8 @@ export const useEditor = create<EditorState>()((set, get) => {
     clearSelection() {
       const s = get();
       if (!s.selection.length && !s.editingTextId && !s.croppingId) return;
+      // what was being edited is no longer: the next edit is a step of its own (an arrow key on another element is not merged)
+      lastCoalesce = null;
       set({ selection: [], editingTextId: null, croppingId: null, focusGroupId: null });
     },
     setHover(id) {
@@ -1437,8 +1451,8 @@ export const useEditor = create<EditorState>()((set, get) => {
       if (beforeFit && get().focusGroupId) {
         const fitted = produce(beforeFit, (d) => {
           const page = pageOf(d, get().activePageId);
-          const group = page?.elements.find((el) => el.id === get().focusGroupId && el.type === "group");
-          if (group?.type === "group") ops.fitGroup(group);
+          const id = get().focusGroupId;
+          if (page && id) ops.fitGroupAndAncestors(page as Page, id);
         });
         if (fitted !== beforeFit) settle(beforeFit, fitted, { record: false, history: false });
       }

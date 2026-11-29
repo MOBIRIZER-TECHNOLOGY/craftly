@@ -362,6 +362,21 @@ describe("folders", () => {
     expect((await getSummary(inside.id))?.folderId).toBeNull();
     expect((await getDesign(elsewhere.id))?.folderId).toBe("other");
   });
+
+  it("moves the folders inside a deleted folder, and what they hold, to the top level", async () => {
+    const outer = await createFolder("Outer");
+    const inner = await createFolder("Inner", outer.id);
+    await createFolder("Other");
+    const deep = make({ folderId: inner.id });
+    await saveDesign(deep);
+    await deleteFolder(outer.id);
+    const folders = await listFolders();
+    expect(folders.map((f) => [f.name, f.parentId])).toEqual([
+      ["Inner", null],
+      ["Other", null],
+    ]);
+    expect((await getDesign(deep.id))?.folderId).toBe(inner.id);
+  });
 });
 
 describe("brand kit and recent colours", () => {
@@ -432,6 +447,20 @@ describe("version history", () => {
     expect(stored?.design.pages).toHaveLength(1);
     expect(stored?.design.pages[0].elements[0]).toMatchObject({ type: "text" });
     expect(await getVersion("missing")).toBeNull();
+  });
+
+  it("keeps two versions made in the same millisecond, so a named one is not lost to an autosave", async () => {
+    vi.spyOn(Date, "now").mockImplementation(() => 5_000_000);
+    const design = make();
+    const named = await nameVersion(design, "Final");
+    await saveVersion(design);
+    await saveVersion(design, "again");
+    const listed = await listVersions(design.id);
+    expect(listed).toHaveLength(3);
+    expect(new Set(listed.map((v) => v.id)).size).toBe(3);
+    expect(listed.find((v) => v.id === named.id)?.name).toBe("Final");
+    // the id keeps its form: the design's id, a colon and a millisecond
+    for (const v of listed) expect(Number(v.id.slice(v.id.lastIndexOf(":") + 1))).toBe(v.createdAt);
   });
 
   it("lists the newest version first and only those of the design asked for", async () => {

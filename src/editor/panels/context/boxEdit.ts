@@ -8,7 +8,7 @@
  */
 import { boundsOfElements, boxCenter, clamp, rotatePoint } from "@/core/geometry";
 import * as ops from "@/core/ops";
-import type { DesignElement, ID, ImageElement, Page, TextElement, VideoElement } from "@/core/types";
+import type { DesignElement, ID, ImageCrop, ImageElement, Page, TextElement, VideoElement } from "@/core/types";
 
 export const MIN_SIZE = 1;
 export const MIN_TEXT_WIDTH = 24;
@@ -110,10 +110,21 @@ function resizeImage(el: ImageElement | VideoElement, nw: number, nh: number, lo
   }
   // Without the ratio lock the frame moves over the picture (like the side handles): the picture keeps its size and
   // position; if it can no longer cover the frame it is zoomed just enough.
-  let iw = el.crop.w * ow;
-  let ih = el.crop.h * oh;
-  let ix = el.crop.x * ow;
-  let iy = el.crop.y * oh;
+  el.crop = reframeCrop(el.crop, ow, oh, 0, 0, nw, nh);
+  el.width = nw;
+  el.height = nh;
+}
+
+/**
+ * The crop of a picture whose frame (ow × oh) is moved over it to a new frame of nw × nh whose top-left is at (bx, by) of the old
+ * frame: the picture keeps its size and place, and if it can no longer cover the new frame it is zoomed just enough and kept over
+ * it. The straightening (`rotation`) stays. Used by the Position panel and by the side handles of the canvas.
+ */
+export function reframeCrop(crop: ImageCrop, ow: number, oh: number, bx: number, by: number, nw: number, nh: number): ImageCrop {
+  let iw = crop.w * ow;
+  let ih = crop.h * oh;
+  let ix = crop.x * ow - bx;
+  let iy = crop.y * oh - by;
   const k = Math.max(nw / iw, nh / ih);
   if (k > 1) {
     iw *= k;
@@ -121,9 +132,7 @@ function resizeImage(el: ImageElement | VideoElement, nw: number, nh: number, lo
   }
   ix = clamp(ix, nw - iw, 0);
   iy = clamp(iy, nh - ih, 0);
-  el.width = nw;
-  el.height = nh;
-  el.crop = { x: ix / nw, y: iy / nh, w: iw / nw, h: ih / nh };
+  return { ...crop, x: ix / nw, y: iy / nh, w: iw / nw, h: ih / nh };
 }
 
 /**

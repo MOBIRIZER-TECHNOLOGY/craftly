@@ -31,16 +31,18 @@ if (typeof document !== "undefined") document.documentElement.lang = lang;
 
 /**
  * Makes `code` the language of this device: the open design is saved first (as for a new version, src/settleSaves.ts), the
- * choice is stored, and the page is loaded again in that language. Nothing happens for the language already in use.
+ * choice is stored, and the page is loaded again in that language. Nothing happens for the language already in use. "unsaved"
+ * when the open design could not be saved: the page stays as it is (a reload would lose the edit), and the caller says so.
  */
-export async function switchLanguage(code: Language, reload: () => void = () => window.location.reload()): Promise<void> {
-  if (code === lang) return;
+export async function switchLanguage(code: Language, reload: () => void = () => window.location.reload()): Promise<"switched" | "same" | "unsaved" | "unstored"> {
+  if (code === lang) return "same";
   const { settleSaves } = await import("@/settleSaves");
-  await settleSaves(5000);
+  if ((await settleSaves(5000)) !== "saved") return "unsaved";
   try {
     localStorage.setItem(LANGUAGE_KEY, code);
   } catch {
-    return; // nowhere to keep the choice: reloading would only come back in this language
+    return "unstored"; // nowhere to keep the choice: reloading would only come back in this language
   }
   reload();
+  return "switched";
 }

@@ -214,6 +214,17 @@ export const exporting = {
     unnamedImage: "an image missing from the file",
     unreadImages: (count: number, names: readonly string[]) =>
       `Could not read ${plain(count)} embedded image(s): ${names.map((name) => `“${name}”`).join(", ")}. Export a complete project file from the source design and try again.`,
+    tooLarge: "This design is too large for your browser to save as one project file. Remove the longest videos or sounds, or save them on their own, and try again.",
+  },
+
+  /** opening a PowerPoint file (pptxImport.ts) */
+  pptxImport: {
+    /** pictures of a kind Craftly does not take (EMF, WMF, TIFF...) or that could not be read */
+    picturesSkipped: (n: number) =>
+      plural(n, {
+        one: "1 picture in the presentation is of a kind Craftly cannot open and was left out.",
+        other: `${plain(n)} pictures in the presentation are of a kind Craftly cannot open and were left out.`,
+      }),
   },
 
   /** library backups (backupFormat.ts) */

@@ -172,3 +172,59 @@ describe("a clip in Present", () => {
     expect(lastAt()).toBeLessThan(6);
   });
 });
+
+describe("a clip in Present, across a transition", () => {
+  /**
+   * Two pages of 1 s: a clip on each, the second arriving with a 1-second dissolve and an entrance (so its first frame is painted
+   * by the player, not taken from a bitmap at rest).
+   */
+  function crossing(): Player {
+    const design = coloredDesign(2);
+    design.pages.forEach((p) => (p.duration = 1));
+    design.pages[0].elements.push(createVideo({ src: "asset:out", naturalWidth: 640, naturalHeight: 360, duration: 4, x: 50, y: 50, width: 200, height: 100 }));
+    design.pages[1].elements.push(
+      createVideo({ src: "asset:in", naturalWidth: 640, naturalHeight: 360, duration: 4, x: 50, y: 50, width: 200, height: 100 }),
+      createShape("rect", { x: 300, y: 200, width: 50, height: 50, animation: { in: { kind: "fade", duration: 0.5, delay: 0 } } }),
+    );
+    design.pages[1].transition = { kind: "dissolve", duration: 1 };
+    const player = new PresentPlayer({ canvas: document.createElement("canvas"), onIndex: vi.fn(), onAutoplay: vi.fn(), onFailed: vi.fn(), onProgress: vi.fn() }, 0);
+    players.push(player);
+    player.configure({ design, docVersion: 1, stageW: 800, stageH: 600, reducedMotion: false });
+    return player;
+  }
+
+  it("is silent while the presenter's transition runs: the clip being left stops, the new page's starts with its page", async () => {
+    const player = crossing();
+    await settle(300);
+    const paused = clips.paused;
+    player.step(1);
+    await settle(10);
+    clips.calls = [];
+    expect(clips.paused).toBeGreaterThan(paused);
+    await settle(500);
+    // half way through the dissolve: no clip is asked to play (with or without sound)
+    expect(clips.calls).toEqual([]);
+    await settle(1000);
+    // the page has arrived: its clip plays with its sound, from the start, once
+    expect(clips.calls.length).toBeGreaterThan(0);
+    expect(clips.calls.every((c) => c.sound === true)).toBe(true);
+    const ts = times();
+    expect(Math.min(...ts)).toBeLessThan(0.1);
+    expect(ts.every((t, i) => i === 0 || t >= ts[i - 1])).toBe(true);
+  });
+
+  it("is silent while an auto-play transition runs", async () => {
+    const player = crossing();
+    await settle(100);
+    player.toggleAutoplay();
+    const paused = clips.paused;
+    await settle(1100); // the first page's second is over: the dissolve has begun, and the first page's clip stopped
+    expect(clips.paused).toBeGreaterThan(paused);
+    clips.calls = [];
+    await settle(500);
+    expect(clips.calls).toEqual([]);
+    await settle(600);
+    expect(clips.calls.length).toBeGreaterThan(0);
+    expect(clips.calls.every((c) => c.sound === true)).toBe(true);
+  });
+});

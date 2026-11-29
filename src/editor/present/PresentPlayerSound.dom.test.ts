@@ -74,6 +74,28 @@ describe("the sounds of the design in Present", () => {
     expect(lastTime()).toBeCloseTo(4.7, 1);
   });
 
+  it("follow the design's own timeline in auto-play with reduced motion, which leaves the transitions out", async () => {
+    const design: Design = { ...coloredDesign(4), audio: [song] };
+    // a 1-second transition into each page after the first: the pages start at 0, 3, 6 and 9 s of the design
+    design.pages.slice(1).forEach((p) => (p.transition = { kind: "dissolve", duration: 1 }));
+    const player = new PresentPlayer({ canvas: document.createElement("canvas"), onIndex: vi.fn(), onAutoplay: vi.fn(), onFailed: vi.fn(), onProgress: vi.fn() }, 2);
+    players.push(player);
+    player.configure({ design, docVersion: 1, stageW: 800, stageH: 600, reducedMotion: true });
+    expect(lastTime()).toBeCloseTo(6);
+    player.toggleAutoplay();
+    await settle(500);
+    // where the page starts in the design, not in the shorter timeline without transitions (4 s)
+    expect(lastTime()).toBeCloseTo(6.5, 1);
+    await settle(2000);
+    // on the last page now, half a second in: 9.5 s of the design
+    expect(lastTime()).toBeCloseTo(9.5, 1);
+    // taken over by the presenter: the sounds go on from there, no jump
+    player.toggleAutoplay();
+    expect(lastTime()).toBeCloseTo(9.5, 1);
+    await settle(200);
+    expect(lastTime()).toBeCloseTo(9.7, 1);
+  });
+
   it("end with the design when auto-play runs out of pages", async () => {
     const { player } = setup(3);
     player.toggleAutoplay();

@@ -315,6 +315,16 @@ export const readNamedMade = (value: unknown): number => time(obj(value, "the an
 /** `PUT …/designs/:id` and `POST …/restore`. */
 export const readRev = (value: unknown): number => whole(obj(value, "the answer").rev, "a revision", 1);
 
+/**
+ * `PUT …/designs/:id`: the revision, and the folder the server keeps the design in (for a new design whose folder it has not got,
+ * none). A server from before says only the revision: `folderId` is then undefined.
+ */
+export function readPut(value: unknown): { rev: number; folderId?: string | null } {
+  const v = obj(value, "the answer");
+  const rev = whole(v.rev, "a revision", 1);
+  return v.folderId === undefined ? { rev } : { rev, folderId: safeIdOrNull(v.folderId, "a folder") };
+}
+
 /** `GET …/assets/:id`: a picture's type and its bytes as base64, still to be checked as an upload is (`checkUpload`). */
 export function readRemoteAsset(value: unknown): { mime: string; base64: string } {
   const v = obj(value, "an upload");

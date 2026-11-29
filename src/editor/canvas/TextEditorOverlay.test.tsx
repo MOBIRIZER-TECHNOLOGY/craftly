@@ -658,6 +658,7 @@ describe("formatting the selected characters", () => {
     expect(applyInline({ weight: 300 })).toBe(true);
     expect(paragraphs()[0].runs).toEqual([{ text: "Hello", weight: 300 }, { text: " world" }]);
     expect(model().fontWeight).toBe(400);
+    expect(useTextSelectionStyle.getState().style.weight).toBe(300);
   });
 
   it("sets a weight without touching the size of the characters, and without the command for a size", async () => {
@@ -770,6 +771,26 @@ describe("leaving the editor", () => {
     browserSets(editor, "");
     act(() => getActions().endTextEdit());
     expect(currentPage().elements.find((e) => e.id === "t")).toBeUndefined();
+  });
+
+  it("removes a text box left empty when another page is chosen, from the page it was on", async () => {
+    const { editor } = await openEditor();
+    const first = state().activePageId;
+    let second = "";
+    act(() => {
+      second = getActions().addPage();
+      getActions().setActivePage(first);
+      getActions().startTextEdit("t");
+    });
+    browserSets(document.querySelector<HTMLElement>("[data-cf-text-editor]") ?? editor, "");
+    // the page strip: the box was still being edited, and empty, when the other page was chosen
+    act(() => getActions().setActivePage(second));
+    expect(state().activePageId).toBe(second);
+    expect(
+      state()
+        .design!.pages.find((p) => p.id === first)!
+        .elements.find((e) => e.id === "t"),
+    ).toBeUndefined();
   });
 
   it("removes a text box that only holds blanks", async () => {

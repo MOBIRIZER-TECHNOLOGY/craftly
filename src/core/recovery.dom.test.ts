@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { wipeDatabase } from "@/test/logicDb";
+import { createAudioTrack } from "./audioTracks";
 import { createDesign, createPage, createShape } from "./factory";
 import { getDesign, getVersion, listVersions, saveDesign, saveVersion } from "./library";
 import { crashCount, earlierVersions, goBackToVersion, isCrashing, keepBeforeProblem, markCrashing, noteCrash, savedAt } from "./recovery";
@@ -158,6 +159,24 @@ describe("going back to a version", () => {
     expect(labels).toContain("Before going back");
     const kept = (await listVersions(stored.id)).find((v) => v.label === "Before going back")!;
     expect((await getVersion(kept.id))!.design.pages[0].elements).toHaveLength(1);
+  });
+
+  it("puts back the version's sounds, unit, type, guides, margin and grid too, and keeps today's comments", async () => {
+    const stored = { ...withShapes("Poster", 1), unit: "mm" as const, typeId: "poster", guides: { vertical: [10], horizontal: [] }, margin: 12 };
+    await saveDesign(stored);
+    await tick();
+    await saveVersion(stored);
+    const [old] = await listVersions(stored.id);
+    await tick();
+    const track = createAudioTrack({ src: "asset:a1", duration: 4 });
+    await saveDesign({ ...stored, unit: "px", typeId: "custom", guides: undefined, margin: undefined, gridSize: 50, audio: [track], updatedAt: 9_000 });
+    await tick();
+
+    expect(await goBackToVersion(stored.id, old.id)).toBe(true);
+    const now = (await getDesign(stored.id))!;
+    expect(now).toMatchObject({ unit: "mm", typeId: "poster", guides: { vertical: [10], horizontal: [] }, margin: 12 });
+    expect(now.audio ?? []).toEqual([]);
+    expect(now.gridSize).toBeUndefined();
   });
 
   it("does not touch the design for a version that is not there, or is another design's", async () => {

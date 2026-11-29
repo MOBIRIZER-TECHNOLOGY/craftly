@@ -133,6 +133,17 @@ describe("applyAllTemplatePages", () => {
     expect(state().activePageId).toBe(firstId);
   });
 
+  it("is one step of undo for every page of the template", async () => {
+    openDesign(false);
+    const before = state().design!.pages.map((p) => p.id);
+    const steps = state().past.length;
+    expect(await applyAllTemplatePages(template(3))).toBe(true);
+    expect(state().past).toHaveLength(steps + 1);
+    state().actions.undo();
+    expect(state().design!.pages.map((p) => p.id)).toEqual(before);
+    expect(state().design!.pages[0].elements).toHaveLength(0);
+  });
+
   it("explains how many pages are added when the page has content", async () => {
     openDesign(true);
     await applyAllTemplatePages(template(3));
